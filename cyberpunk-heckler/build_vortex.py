@@ -63,7 +63,7 @@ In game
 Voice
   Lines are read aloud by Windows' built-in speech engine. Turn it off with the
   "Speak lines aloud" checkbox in game. To pick a different voice, double-click
-  "List voices.bat" and put the name in companion\config.toml as voice_name.
+  "List voices.bat" and put the name in companion\\config.toml as voice_name.
 
 Settings
   companion\\config.toml is created the first time you start it. Change how mean
