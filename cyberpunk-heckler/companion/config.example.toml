@@ -59,10 +59,14 @@ screenshot_max_width = 1280
 screenshot_events = ["death", "crash", "fall_damage", "roast_request", "idle", "ambient"]
 
 # ---------------------------------------------------------------------------
-# Voice (optional)
+# Voice
 #
-# Reads each quip aloud. Windows uses the built-in speech engine, macOS uses `say`,
-# Linux uses espeak or spd-say if installed.
-voice = false
+# Reads each line aloud. Windows uses its built-in speech engine, macOS uses `say`,
+# Linux uses espeak or spd-say if installed. The "Speak lines aloud" checkbox in the
+# in-game HECKLR settings window overrides this once you've used it.
+#
+# Test it:            python heckler.py --say "Nice driving, choom."
+# See your voices:    python heckler.py --list-voices
+voice = true
 voice_name = ''     # Windows example: 'Microsoft David Desktop'. Empty = system default.
 voice_rate = 1      # Windows: -10..10. macOS: words per minute if > 50.

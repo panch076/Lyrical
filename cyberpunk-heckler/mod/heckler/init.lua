@@ -13,7 +13,7 @@
   renames something, that one detector goes quiet instead of breaking the mod.
 ]]
 
-local Heckler = { version = "1.0.1" }
+local Heckler = { version = "1.1.0" }
 
 local EVENTS_FILE   = "events.jsonl"
 local INBOX_FILE    = "inbox.txt"
@@ -39,6 +39,7 @@ local settings = {
   muted        = false,
   showBubble   = true,
   showNative   = false,   -- also push quips through the game's own on-screen message
+  voice        = true,    -- companion reads lines aloud
   bubbleY      = 0.11,    -- fraction of screen height
   fontScale    = 1.25,
   bubbleWidth  = 0.40,    -- fraction of screen width
@@ -578,6 +579,12 @@ local function setMuted(value)
   emit(value and "muted" or "unmuted", {})
 end
 
+local function setVoice(value)
+  settings.voice = value
+  saveSettings()
+  emit(value and "voice_on" or "voice_off", {})
+end
+
 local function drawSettings()
   if not overlayOpen then return end
   if ImGui.Begin("HECKLR settings", ImGuiWindowFlags.AlwaysAutoResize) then
@@ -588,6 +595,8 @@ local function drawSettings()
 
     local v, changed = ImGui.Checkbox("Mute (stops Claude calls too)", settings.muted)
     if changed then setMuted(v) end
+    v, changed = ImGui.Checkbox("Speak lines aloud", settings.voice)
+    if changed then setVoice(v) end
     v, changed = ImGui.Checkbox("Show speech bubble", settings.showBubble)
     if changed then settings.showBubble = v; saveSettings() end
     v, changed = ImGui.Checkbox("Also use the game's on-screen message", settings.showNative)
@@ -617,7 +626,7 @@ registerForEvent("onInit", function()
   if f then f:close() end
   hookKills()
   hookSessions()
-  emit("game_launch", { modVersion = Heckler.version, muted = settings.muted })
+  emit("game_launch", { modVersion = Heckler.version, muted = settings.muted, voice = settings.voice })
   print("[HECKLR] online. Try not to embarrass yourself.")
 end)
 
@@ -667,6 +676,7 @@ registerForEvent("onOverlayClose", function() overlayOpen = false end)
 
 registerHotkey("heckler_roast", "Roast me now", function() emit("roast_request", {}) end)
 registerHotkey("heckler_mute", "Toggle mute", function() setMuted(not settings.muted) end)
+registerHotkey("heckler_voice", "Toggle voice", function() setVoice(not settings.voice) end)
 registerHotkey("heckler_replay", "Replay last quip", function() if lastQuip then showQuip(lastQuip) end end)
 
 -- exposed for other mods / the CET console: GetMod("heckler").say("text")

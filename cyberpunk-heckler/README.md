@@ -9,7 +9,7 @@ A Cyberpunk 2077 mod that watches you play and makes snarky comments about it, w
 - blow a pile of eddies, level up, or pick up a new objective
 - stand still for four minutes
 
-Lines show up as a speech bubble at the top of the screen. You can also have them read aloud, or attach screenshots so Claude can see what happened.
+Lines show up as a speech bubble at the top of the screen and are read aloud. You can also attach screenshots so Claude can see what happened.
 
 ```
 HECKLR: Fourteen seconds behind the wheel, one pedestrian flattened at 196. Rogue's gonna hear about this before you even park.
@@ -33,7 +33,7 @@ Cyber Engine Tweaks mods can't open network connections, so the in-game half wri
 
 ## Install with Vortex
 
-1. Get [`dist/HECKLR-1.0.1.zip`](dist/HECKLR-1.0.1.zip), or build it with `python build_vortex.py`.
+1. Get [`dist/HECKLR-1.1.0.zip`](dist/HECKLR-1.1.0.zip), or build it with `python build_vortex.py`.
 2. In Vortex, with Cyberpunk 2077 selected, open **Mods** and drag the zip onto the **Drop File(s)** area, or use **Install From File**. Then enable and deploy it as usual.
 3. You also need Cyber Engine Tweaks, Python 3.11+, and Claude Code logged in with your Claude account (steps 1–3 below).
 4. Each time you play, run **Start HECKLR.bat** in `<game>\bin\x64\plugins\cyber_engine_tweaks\mods\heckler\` and leave it open. To get there from Vortex, right-click the mod and choose **Open in File Manager**. You can also add the .bat as a tool on the Vortex dashboard to start it with one click.
@@ -59,7 +59,7 @@ Open the CET overlay to get a **HECKLR settings** window with these controls:
 - *Roast me now*, *Test bubble* and *Replay last* buttons
 - whether the companion is connected
 
-Bind hotkeys under **CET overlay → Bindings → HECKLR**: *Roast me now*, *Toggle mute*, *Replay last quip*.
+Bind hotkeys under **CET overlay → Bindings → HECKLR**: *Roast me now*, *Toggle mute*, *Toggle voice*, *Replay last quip*.
 
 ## Settings
 
@@ -73,7 +73,7 @@ Everything is in `companion/config.toml`:
 | `ambient_minutes` | How often it comments when nothing dramatic happens (0 = never). |
 | `model` | `opus` (sharpest lines), `sonnet`, or `haiku` (fastest, lightest on your usage limits). |
 | `screenshots` | Attach a screenshot on deaths, crashes, falls and roasts so Claude can see the moment. Needs `pip install mss pillow`. |
-| `voice` | Read lines aloud with the built-in Windows speech engine. |
+| `voice`, `voice_name`, `voice_rate` | Read lines aloud with the built-in Windows speech engine. On by default; the in-game *Speak lines aloud* checkbox overrides it. Test it with `python heckler.py --say "hello"`, and list voices with `--list-voices`. |
 
 To change who HECKLR *is*, edit `companion/persona.md`.
 

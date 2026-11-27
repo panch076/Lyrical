@@ -49,7 +49,7 @@ DEFAULTS = {
     "screenshot_monitor": 1,
     "screenshot_max_width": 1280,
     "screenshot_events": ["death", "crash", "fall_damage", "roast_request", "idle", "ambient"],
-    "voice": False,
+    "voice": True,
     "voice_name": "",
     "voice_rate": 1,
 }
@@ -61,6 +61,8 @@ HARD_GAP = 5           # ... as long as the last line was at least this many sec
 MUST_SAY_MAX_AGE = 25  # give up on a must-say event if it waited this long
 BIG = 70               # big moments (civilian kill, fast crash, bad fall) get a shorter cooldown ...
 BIG_MAX_AGE = 20       # ... and wait this long for it instead of being dropped
+
+CONTROL_EVENTS = ("tick", "muted", "unmuted", "voice_on", "voice_off")  # settings, not gameplay
 
 SAVAGERY = {
     1: "Savagery 1/5: affectionate teasing. Think supportive friend who can't resist a joke.",
@@ -395,6 +397,7 @@ class Session:
         self.quips: deque[str] = deque(maxlen=12)
         self.state: dict = {}
         self.muted = False
+        self.voice: bool | None = None  # set by the in-game checkbox; None = use config.toml
         self.last_tick = 0.0
 
     def ingest(self, ev: dict) -> None:
@@ -421,13 +424,17 @@ class Session:
             self.earned += d.get("amount") or 0
         elif kind in ("muted", "unmuted"):
             self.muted = kind == "muted"
+        elif kind in ("voice_on", "voice_off"):
+            self.voice = kind == "voice_on"
         elif kind == "game_launch":
             self.muted = bool(d.get("muted"))
+            if d.get("voice") is not None:
+                self.voice = bool(d["voice"])
         if kind == "tick":
             self.last_tick = time.time()
 
     def remember(self, ev: dict) -> None:
-        if ev.get("type") in ("tick", "muted", "unmuted"):
+        if ev.get("type") in CONTROL_EVENTS:
             return
         self.history.append((time.time(), describe(ev, self)))
 
@@ -650,32 +657,98 @@ class Screenshotter:
             return None
 
 
-def speak(text: str, cfg: dict) -> None:
-    try:
-        if os.name == "nt":
-            select = f"$s.SelectVoice('{cfg['voice_name']}');" if cfg.get("voice_name") else ""
-            script = ("Add-Type -AssemblyName System.Speech;"
-                      "$s=New-Object System.Speech.Synthesis.SpeechSynthesizer;"
-                      f"{select}$s.Rate={int(cfg.get('voice_rate', 1))};"
-                      "$s.Speak([Console]::In.ReadToEnd())")
-            p = subprocess.Popen(["powershell", "-NoProfile", "-Command", script], stdin=subprocess.PIPE,
-                                 creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
-            p.stdin.write(text.encode("utf-8"))
-            p.stdin.close()
-        elif sys.platform == "darwin":
+def _ps_quote(text: str) -> str:
+    return "'" + text.replace("'", "''") + "'"
+
+
+class Voice:
+    """Reads lines aloud, one at a time, so two quips never talk over each other.
+
+    Windows keeps one PowerShell process running with the built-in speech engine and feeds it
+    lines on stdin (fast after the first line). macOS uses `say`; Linux uses spd-say or espeak.
+    """
+
+    def __init__(self, cfg: dict):
+        self.cfg = cfg
+        self.proc: subprocess.Popen | None = None
+        self.lines: deque[str] = deque()
+        self.wake = threading.Event()
+        self.failed = False
+        self.speaking = False
+        threading.Thread(target=self._run, daemon=True).start()
+
+    def say(self, text: str) -> None:
+        self.lines.append(text)
+        self.wake.set()
+
+    def _windows_script(self) -> str:
+        name = self.cfg.get("voice_name") or ""
+        select = f"try {{ $s.SelectVoice({_ps_quote(name)}) }} catch {{ }};" if name else ""
+        rate = max(-10, min(10, int(self.cfg.get("voice_rate", 1))))
+        return ("Add-Type -AssemblyName System.Speech;"
+                "$s = New-Object System.Speech.Synthesis.SpeechSynthesizer;"
+                "$s.SetOutputToDefaultAudioDevice();"
+                f"{select}$s.Rate = {rate}; $s.Volume = 100;"
+                "while ($true) { $l = [Console]::In.ReadLine(); if ($l -eq $null) { break };"
+                " if ($l.Trim()) { $s.Speak($l) } }")
+
+    def _speak_windows(self, text: str) -> None:
+        if self.proc is None or self.proc.poll() is not None:
+            self.proc = subprocess.Popen(
+                ["powershell", "-NoProfile", "-Command", self._windows_script()],
+                stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        self.proc.stdin.write((text + "\n").encode("utf-8"))
+        self.proc.stdin.flush()  # PowerShell queues lines and speaks them in order
+
+    def _speak_other(self, text: str) -> None:
+        if sys.platform == "darwin":
             cmd = ["say"]
-            if cfg.get("voice_name"):
-                cmd += ["-v", cfg["voice_name"]]
-            if int(cfg.get("voice_rate", 1)) > 50:
-                cmd += ["-r", str(cfg["voice_rate"])]
-            subprocess.Popen(cmd + [text])
-        else:
-            for tool in ("spd-say", "espeak"):
-                if shutil.which(tool):
-                    subprocess.Popen([tool, text])
-                    break
-    except Exception as e:
-        log(f"voice failed: {e}", RED)
+            if self.cfg.get("voice_name"):
+                cmd += ["-v", self.cfg["voice_name"]]
+            if int(self.cfg.get("voice_rate", 1)) > 50:
+                cmd += ["-r", str(self.cfg["voice_rate"])]
+            subprocess.run(cmd + [text], timeout=60)
+            return
+        for tool in ("spd-say", "espeak"):
+            if shutil.which(tool):
+                subprocess.run([tool, "--wait", text] if tool == "spd-say" else [tool, text], timeout=60)
+                return
+        if not self.failed:
+            self.failed = True
+            log("voice is on but no speech engine was found (install espeak)", RED)
+
+    def _run(self) -> None:
+        while True:
+            self.wake.wait()
+            self.wake.clear()
+            while self.lines:
+                text = self.lines.popleft()
+                self.speaking = True
+                try:
+                    if os.name == "nt":
+                        self._speak_windows(text)
+                    else:
+                        self._speak_other(text)
+                except Exception as e:
+                    self.proc = None
+                    log(f"voice failed: {e}", RED)
+                finally:
+                    self.speaking = False
+
+
+def list_voices() -> int:
+    if os.name == "nt":
+        script = ("Add-Type -AssemblyName System.Speech;"
+                  "(New-Object System.Speech.Synthesis.SpeechSynthesizer).GetInstalledVoices() |"
+                  " ForEach-Object { $_.VoiceInfo.Name + '  (' + $_.VoiceInfo.Gender + ', ' + $_.VoiceInfo.Culture + ')' }")
+        subprocess.run(["powershell", "-NoProfile", "-Command", script])
+    elif sys.platform == "darwin":
+        subprocess.run(["say", "-v", "?"])
+    else:
+        print("Linux: voices come from espeak (espeak --voices).")
+    print("\nPut the name in config.toml, e.g.  voice_name = 'Microsoft David Desktop'")
+    return 0
 
 
 # --------------------------------------------------------------------------- the loop
@@ -696,6 +769,7 @@ class Heckler:
         self.last_event_at = time.time()
         self.min_gap, self.threshold = CHATTINESS[cfg["chattiness"]]
         self.reel = open(HERE / "highlight_reel.txt", "a", encoding="utf-8")
+        self.voice = Voice(cfg)
         self.started_at = time.time()
         self.heard_from_game = False
         self.hinted = False
@@ -724,6 +798,9 @@ class Heckler:
             self.heard_from_game = True
             log("game already running: caught up on what happened so far", CYN)
             self.pending.append({"type": "companion_joined", "data": {}, "_rx": time.time()})
+
+    def voice_on(self) -> bool:
+        return self.sess.voice if self.sess.voice is not None else bool(self.cfg["voice"])
 
     # A batch is a burst of related events (heavy hit -> low health -> death) sent as one prompt.
     def pick_batch(self, now: float) -> list[dict] | None:
@@ -777,8 +854,8 @@ class Heckler:
             log(f"HECKLR: {text}  {DIM}({time.time() - t0:.1f}s){RST}", YEL)
             self.reel.write(f"{time.strftime('%Y-%m-%d %H:%M:%S')}  [{', '.join(sorted(kinds))}]  {text}\n")
             self.reel.flush()
-            if self.cfg["voice"]:
-                speak(text, self.cfg)
+            if self.voice_on():
+                self.voice.say(text)
         except subprocess.TimeoutExpired:
             log("Claude took too long; skipping that one", RED)
         except Exception as e:
@@ -808,9 +885,9 @@ class Heckler:
                 self.sess.ingest(ev)
                 self.sess.remember(ev)
                 kind = ev.get("type")
-                if kind in ("tick", "muted", "unmuted"):
+                if kind in CONTROL_EVENTS:
                     if kind != "tick":
-                        log(f"HECKLR {kind} from in game", CYN)
+                        log(f"HECKLR {kind.replace('_', ' ')} from in game", CYN)
                     continue
                 self.last_event_at = now
                 self.pending.append(ev)
@@ -876,11 +953,25 @@ def main() -> int:
     ap.add_argument("--sim-speed", type=float, default=1.0, help="multiply the fake session's delays")
     ap.add_argument("--backend", choices=sorted(BACKENDS), help="override the backend from config.toml")
     ap.add_argument("--model", help="override the model from config.toml")
+    ap.add_argument("--list-voices", action="store_true", help="show the voices you can pick with voice_name")
+    ap.add_argument("--say", metavar="TEXT", help="speak TEXT with the configured voice and exit (voice test)")
     args = ap.parse_args()
+    if args.list_voices:
+        return list_voices()
 
     cfg = load_config(args.config)
     if args.model:
         cfg["model"] = args.model
+    if args.say:
+        v = Voice(cfg)
+        v.say(args.say)
+        time.sleep(0.5)
+        while v.lines or v.speaking:
+            time.sleep(0.2)
+        if v.proc:
+            v.proc.stdin.close()
+            v.proc.wait(timeout=60)
+        return 0
     if args.install:
         if packaged_mod_dir():
             log(f"Already installed (by your mod manager) at {packaged_mod_dir()}. Nothing to do.", CYN)
@@ -891,7 +982,7 @@ def main() -> int:
         cfg["model"] = "claude-opus-5-5"
 
     print(f"{RED}HECKLR//{RST} {DIM}backend={backend} model={cfg['model']} savagery={cfg['savagery']} "
-          f"chattiness={cfg['chattiness']}{RST}")
+          f"chattiness={cfg['chattiness']} voice={'on' if cfg['voice'] else 'off'}{RST}")
     if "_path" not in cfg and not args.simulate:
         log("No config.toml found; using defaults. Copy config.example.toml to config.toml to change them.", DIM)
 

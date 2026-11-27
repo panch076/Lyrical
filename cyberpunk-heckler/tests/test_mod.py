@@ -144,8 +144,10 @@ def main():
 
         print("load")
         g.run(1.0)
-        k = g.kinds()
+        evs = g.events()
+        k = [e["type"] for e in evs]
         check(k[:2] == ["game_launch", "session_start"], f"launch + session start: {k}")
+        check(evs[0]["data"].get("voice") is True, "game_launch reports voice on")
 
         print("driving")
         g.run(1.0, vehicle="Quadra Type-66", speed=0)
@@ -210,6 +212,8 @@ def main():
         lua_g.hotkeys["heckler_mute"]()
         lua_g.hotkeys["heckler_mute"]()
         check(g.kinds() == ["roast_request", "muted", "unmuted"], "roast/mute/unmute")
+        lua_g.hotkeys["heckler_voice"]()
+        check(g.kinds() == ["voice_off"], "voice toggle")
 
         print("inbox -> bubble")
         (tmp / "inbox.txt").write_text("#alive 2\n100\tstale line from last time\n200\tNice parking.\n", encoding="utf-8")

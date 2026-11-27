@@ -18,6 +18,16 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent
 MOD_PATH = "bin/x64/plugins/cyber_engine_tweaks/mods/heckler"
 
+VOICES_BAT = r"""@echo off
+rem Lists the speech voices installed on this PC (for voice_name in companion\config.toml),
+rem then says a test line with the voice that's configured now.
+cd /d "%~dp0companion"
+if not exist config.toml copy config.example.toml config.toml >nul
+where py >nul 2>nul && (py -3 heckler.py --list-voices) || (python heckler.py --list-voices)
+where py >nul 2>nul && (py -3 heckler.py --say "Voice check. Yes, I'll be narrating your failures.") || (python heckler.py --say "Voice check. Yes, I'll be narrating your failures.")
+pause
+"""
+
 START_BAT = r"""@echo off
 rem Starts the HECKLR companion. Leave this window open while you play.
 cd /d "%~dp0companion"
@@ -47,8 +57,13 @@ Where this folder is
   <Cyberpunk 2077>\\bin\\x64\\plugins\\cyber_engine_tweaks\\mods\\heckler
 
 In game
-  Open the CET overlay for the HECKLR settings window (mute, bubble position/size,
-  Roast me now). Bind hotkeys under CET overlay > Bindings > HECKLR.
+  Open the CET overlay for the HECKLR settings window (mute, voice on/off, bubble
+  position/size, Roast me now). Bind hotkeys under CET overlay > Bindings > HECKLR.
+
+Voice
+  Lines are read aloud by Windows' built-in speech engine. Turn it off with the
+  "Speak lines aloud" checkbox in game. To pick a different voice, double-click
+  "List voices.bat" and put the name in companion\config.toml as voice_name.
 
 Settings
   companion\\config.toml is created the first time you start it. Change how mean
@@ -78,6 +93,7 @@ def main() -> Path:
         "init.lua": (ROOT / "mod/heckler/init.lua").read_bytes(),
         "Start HECKLR.bat": crlf(START_BAT),
         "README.txt": crlf(README.format(version=ver)),
+        "List voices.bat": crlf(VOICES_BAT),
     }
     for name in ("heckler.py", "persona.md", "config.example.toml", "requirements.txt"):
         files[f"companion/{name}"] = (ROOT / "companion" / name).read_bytes()
