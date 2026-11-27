@@ -13,7 +13,7 @@
   renames something, that one detector goes quiet instead of breaking the mod.
 ]]
 
-local Heckler = { version = "1.0.0" }
+local Heckler = { version = "1.0.1" }
 
 local EVENTS_FILE   = "events.jsonl"
 local INBOX_FILE    = "inbox.txt"

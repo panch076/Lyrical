@@ -16,6 +16,7 @@ import io
 import json
 import os
 import random
+import re
 import shutil
 import subprocess
 import sys
@@ -101,17 +102,96 @@ def load_config(path: Path | None) -> dict:
     return cfg
 
 
+GAME_EXE = Path("bin/x64/Cyberpunk2077.exe")
+GOG_ID = "1423049311"
+
+
+def is_game_dir(p: Path) -> bool:
+    try:
+        return (p / GAME_EXE).exists()
+    except OSError:
+        return False
+
+
+def in_mod_package() -> bool:
+    """True when this companion was unpacked from the Vortex/Nexus zip (it sits inside the mod folder).
+    That folder can be the real one in the game, or a mod manager's staging copy of it."""
+    return (HERE.parent / "init.lua").exists() and HERE.parent.parent.name == "mods"
+
+
 def packaged_mod_dir() -> Path | None:
-    """In the Vortex/Nexus package the companion sits inside the mod folder itself."""
-    if (HERE.parent / "init.lua").exists() and HERE.parent.parent.name == "mods":
+    """The mod folder this companion sits in, if that folder is inside the actual game install."""
+    if in_mod_package() and len(HERE.parent.parents) > 5 and is_game_dir(HERE.parent.parents[5]):
         return HERE.parent
     return None
 
 
-def resolve_mod_dir(cfg: dict) -> Path:
+def steam_libraries(vdf_text: str) -> list[Path]:
+    return [Path(m.replace("\\\\", "\\")) for m in re.findall(r'"path"\s+"([^"]+)"', vdf_text)]
+
+
+def find_game_dirs() -> list[Path]:
+    """Cyberpunk 2077 installs on this PC: the running game first, then Steam, GOG and Epic."""
+    found: list[Path] = []
+    if os.name != "nt":
+        return found
+    try:  # the running game
+        out = subprocess.run(
+            ["powershell", "-NoProfile", "-Command",
+             "Get-Process Cyberpunk2077 -ErrorAction SilentlyContinue | ForEach-Object { $_.Path }"],
+            capture_output=True, text=True, timeout=15, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        for line in out.stdout.splitlines():
+            if line.strip().lower().endswith("cyberpunk2077.exe"):
+                found.append(Path(line.strip()).parents[2])
+    except (OSError, subprocess.SubprocessError):
+        pass
+    import winreg
+    try:  # Steam and its extra library folders
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Software\Valve\Steam") as k:
+            steam = Path(winreg.QueryValueEx(k, "SteamPath")[0])
+        libs = [steam]
+        vdf = steam / "steamapps" / "libraryfolders.vdf"
+        if vdf.exists():
+            libs += steam_libraries(vdf.read_text(encoding="utf-8", errors="ignore"))
+        found += [lib / "steamapps" / "common" / "Cyberpunk 2077" for lib in libs]
+    except OSError:
+        pass
+    for key in (rf"SOFTWARE\WOW6432Node\GOG.com\Games\{GOG_ID}", rf"SOFTWARE\GOG.com\Games\{GOG_ID}"):
+        try:
+            with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, key) as k:
+                found.append(Path(winreg.QueryValueEx(k, "path")[0]))
+        except OSError:
+            pass
+    manifests = Path(os.environ.get("PROGRAMDATA", r"C:\ProgramData")) / "Epic/EpicGamesLauncher/Data/Manifests"
+    for item in manifests.glob("*.item") if manifests.exists() else []:
+        try:
+            data = json.loads(item.read_text(encoding="utf-8", errors="ignore"))
+            if "cyberpunk" in str(data.get("DisplayName", "")).lower():
+                found.append(Path(data["InstallLocation"]))
+        except (OSError, ValueError, KeyError):
+            pass
+    out, seen = [], set()
+    for d in found:
+        key = str(d).lower()
+        if key not in seen and is_game_dir(d):
+            seen.add(key)
+            out.append(d)
+    return out
+
+
+def resolve_mod_dir(cfg: dict) -> Path | None:
     if cfg.get("mod_dir"):
         return Path(cfg["mod_dir"]).expanduser()
-    return packaged_mod_dir() or Path(cfg["game_dir"]).expanduser() / MOD_SUBPATH
+    if packaged_mod_dir():
+        return packaged_mod_dir()
+    configured = Path(cfg["game_dir"]).expanduser()
+    if is_game_dir(configured):
+        return configured / MOD_SUBPATH
+    games = find_game_dirs()
+    deployed = [g for g in games if (g / MOD_SUBPATH / "init.lua").exists()]
+    if deployed or games:
+        return (deployed or games)[0] / MOD_SUBPATH
+    return None
 
 
 def install(cfg: dict) -> int:
@@ -229,6 +309,9 @@ def describe(ev: dict, sess: "Session") -> str:
         return "Loaded into the game."
     if kind == "game_launch":
         return "Launched the game."
+    if kind == "companion_joined":
+        return ("You (HECKLR) just got switched on in the middle of their session. Say hi in character, "
+                "and judge whatever the current state tells you.")
     if kind == "crash":
         return f"CRASHED {d.get('vehicle') or 'a vehicle'} going {kmh(d.get('fromKmh'))} to a dead stop. Crash #{c['crash']} this session."
     if kind == "speed_demon":
@@ -297,7 +380,7 @@ def priority(ev: dict) -> int:
     return {
         "fall_damage": 70, "idle": 65, "wanted_up": 50, "level_up": 45, "big_spend": 40,
         "heavy_damage": 40, "big_payday": 35, "speed_demon": 35, "back_from_idle": 35,
-        "wanted_cleared": 35, "low_health": 30, "objective": 20, "game_launch": 30,
+        "wanted_cleared": 35, "low_health": 30, "objective": 20, "game_launch": 30, "companion_joined": 60,
         "combat_start": 10, "vehicle_enter": 10, "vehicle_exit": 5,
     }.get(kind, 0)
 
@@ -613,6 +696,34 @@ class Heckler:
         self.last_event_at = time.time()
         self.min_gap, self.threshold = CHATTINESS[cfg["chattiness"]]
         self.reel = open(HERE / "highlight_reel.txt", "a", encoding="utf-8")
+        self.started_at = time.time()
+        self.heard_from_game = False
+        self.hinted = False
+        if not from_start:
+            self.catch_up()
+
+    def catch_up(self) -> None:
+        """If the game is already running, read what happened so far without commenting on all of it."""
+        path = self.mod_dir / "events.jsonl"
+        try:
+            if time.time() - path.stat().st_mtime > 120:
+                return  # left over from an earlier run
+            lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
+        except OSError:
+            return
+        events = []
+        for line in lines:
+            try:
+                events.append(json.loads(line))
+            except json.JSONDecodeError:
+                pass
+        for ev in events:
+            self.sess.ingest(ev)
+            self.sess.remember(ev)
+        if any(ev.get("type") == "session_start" for ev in events):
+            self.heard_from_game = True
+            log("game already running: caught up on what happened so far", CYN)
+            self.pending.append({"type": "companion_joined", "data": {}, "_rx": time.time()})
 
     # A batch is a burst of related events (heavy hit -> low health -> death) sent as one prompt.
     def pick_batch(self, now: float) -> list[dict] | None:
@@ -684,7 +795,15 @@ class Heckler:
             if now - last_beat >= 5:
                 self.inbox.write()
                 last_beat = now
+            if not self.heard_from_game and not self.hinted and now - self.started_at > 90:
+                self.hinted = True
+                log("Nothing from the game yet. In game, open the CET overlay: you should see a 'HECKLR settings' "
+                    "window and '[HECKLR] online' in the CET console. If not, the mod isn't loaded: check that "
+                    "Cyber Engine Tweaks works and that HECKLR is enabled and deployed in Vortex.", RED)
             for ev in self.tail.poll():
+                if not self.heard_from_game:
+                    self.heard_from_game = True
+                    log("connected to the game", CYN)
                 ev["_rx"] = now
                 self.sess.ingest(ev)
                 self.sess.remember(ev)
@@ -785,9 +904,22 @@ def main() -> int:
         log(f"simulating a session in {tmp}", CYN)
     else:
         mod_dir = resolve_mod_dir(cfg)
-        if not mod_dir.exists():
-            log(f"Mod folder not found: {mod_dir}", RED)
-            log("Run `python heckler.py --install` first (and set game_dir in config.toml).", RED)
+        if mod_dir is None:
+            log("Can't find Cyberpunk 2077 yet. Start the game and I'll find it, or set game_dir in config.toml.", CYN)
+            try:
+                while mod_dir is None:
+                    time.sleep(5)
+                    mod_dir = resolve_mod_dir(cfg)
+            except KeyboardInterrupt:
+                return 0
+        if in_mod_package() and mod_dir != packaged_mod_dir():
+            log(f"(running from {HERE.parent}, which is a mod-manager copy; the game is elsewhere)", DIM)
+        if not (mod_dir / "init.lua").exists():
+            log(f"The mod isn't in the game folder: {mod_dir}", RED)
+            if in_mod_package():
+                log("Enable HECKLR in Vortex and click Deploy.", RED)
+            else:
+                log("Run `python heckler.py --install` first (and set game_dir in config.toml).", RED)
             return 1
         h = Heckler(cfg, mod_dir, backend)
         log(f"watching {mod_dir}. Launch the game whenever. Ctrl+C to quit.", CYN)

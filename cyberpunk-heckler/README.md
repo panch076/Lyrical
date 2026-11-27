@@ -33,7 +33,7 @@ Cyber Engine Tweaks mods can't open network connections, so the in-game half wri
 
 ## Install with Vortex
 
-1. Get [`dist/HECKLR-1.0.0.zip`](dist/HECKLR-1.0.0.zip), or build it with `python build_vortex.py`.
+1. Get [`dist/HECKLR-1.0.1.zip`](dist/HECKLR-1.0.1.zip), or build it with `python build_vortex.py`.
 2. In Vortex, with Cyberpunk 2077 selected, open **Mods** and drag the zip onto the **Drop File(s)** area, or use **Install From File**. Then enable and deploy it as usual.
 3. You also need Cyber Engine Tweaks, Python 3.11+, and Claude Code logged in with your Claude account (steps 1–3 below).
 4. Each time you play, run **Start HECKLR.bat** in `<game>\bin\x64\plugins\cyber_engine_tweaks\mods\heckler\` and leave it open. To get there from Vortex, right-click the mod and choose **Open in File Manager**. You can also add the .bat as a tool on the Vortex dashboard to start it with one click.
