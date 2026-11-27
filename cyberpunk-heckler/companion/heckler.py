@@ -101,10 +101,17 @@ def load_config(path: Path | None) -> dict:
     return cfg
 
 
+def packaged_mod_dir() -> Path | None:
+    """In the Vortex/Nexus package the companion sits inside the mod folder itself."""
+    if (HERE.parent / "init.lua").exists() and HERE.parent.parent.name == "mods":
+        return HERE.parent
+    return None
+
+
 def resolve_mod_dir(cfg: dict) -> Path:
     if cfg.get("mod_dir"):
         return Path(cfg["mod_dir"]).expanduser()
-    return Path(cfg["game_dir"]).expanduser() / MOD_SUBPATH
+    return packaged_mod_dir() or Path(cfg["game_dir"]).expanduser() / MOD_SUBPATH
 
 
 def install(cfg: dict) -> int:
@@ -756,6 +763,9 @@ def main() -> int:
     if args.model:
         cfg["model"] = args.model
     if args.install:
+        if packaged_mod_dir():
+            log(f"Already installed (by your mod manager) at {packaged_mod_dir()}. Nothing to do.", CYN)
+            return 0
         return install(cfg)
     backend = args.backend or cfg["backend"]
     if backend == "api" and not cfg["model"].startswith("claude-"):

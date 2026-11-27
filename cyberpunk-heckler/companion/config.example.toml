@@ -1,6 +1,7 @@
 # HECKLR companion settings. Copy this file to config.toml and edit it.
 
 # Where Cyberpunk 2077 is installed. The mod folder is found from here.
+# Not needed if you installed HECKLR with Vortex (or unzipped it into the game folder).
 game_dir = 'C:\Program Files (x86)\Steam\steamapps\common\Cyberpunk 2077'
 # Or point straight at the mod folder instead (leave empty to use game_dir):
 mod_dir = ''

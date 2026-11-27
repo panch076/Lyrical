@@ -31,7 +31,16 @@ HECKLR: Fourteen and a half meters straight down, V. Spent 27,500 eddies and sti
 
 Cyber Engine Tweaks mods can't open network connections, so the in-game half writes what it sees to a file and a small companion program does the talking to Claude. By default the companion runs **Claude Code in headless mode** (`claude -p`), so it uses the Claude subscription you log into Claude Code with. No API key needed.
 
-## Setup (Windows)
+## Install with Vortex
+
+1. Get [`dist/HECKLR-1.0.0.zip`](dist/HECKLR-1.0.0.zip), or build it with `python build_vortex.py`.
+2. In Vortex, with Cyberpunk 2077 selected, open **Mods** and drag the zip onto the **Drop File(s)** area, or use **Install From File**. Then enable and deploy it as usual.
+3. You also need Cyber Engine Tweaks, Python 3.11+, and Claude Code logged in with your Claude account (steps 1–3 below).
+4. Each time you play, run **Start HECKLR.bat** in `<game>\bin\x64\plugins\cyber_engine_tweaks\mods\heckler\` and leave it open. To get there from Vortex, right-click the mod and choose **Open in File Manager**. You can also add the .bat as a tool on the Vortex dashboard to start it with one click.
+
+Settings go in `companion\config.toml` inside that folder. It's created on first start, and Vortex leaves it alone.
+
+## Setup (Windows, without a mod manager)
 
 1. **Install [Cyber Engine Tweaks](https://www.nexusmods.com/cyberpunk2077/mods/107)** if you don't have it. Start the game once so CET asks you to pick an overlay key.
 2. **Install [Python 3.11+](https://www.python.org/downloads/)** and tick "Add python.exe to PATH".
