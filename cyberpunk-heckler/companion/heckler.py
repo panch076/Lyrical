@@ -52,6 +52,12 @@ DEFAULTS = {
     "voice": True,
     "voice_name": "",
     "voice_rate": 1,
+    "voice_engine": "piper",
+    "piper_voice": "en_US-ryan-high",
+    "voice_speed": 1.0,
+    "elevenlabs_api_key": "",
+    "elevenlabs_voice_id": "",
+    "elevenlabs_model": "eleven_flash_v2_5",
 }
 
 # chattiness -> (seconds between ordinary quips, minimum priority for an ordinary quip)
@@ -661,27 +667,29 @@ def _ps_quote(text: str) -> str:
     return "'" + text.replace("'", "''") + "'"
 
 
-class Voice:
-    """Reads lines aloud, one at a time, so two quips never talk over each other.
+PIPER_VOICES = {
+    "en_US-ryan-high": "US male, clear and expressive (default)",
+    "en_US-norman-medium": "US male, deeper",
+    "en_US-joe-medium": "US male, casual",
+    "en_US-hfc_male-medium": "US male, flat and dry",
+    "en_GB-alan-medium": "British male",
+    "en_GB-northern_english_male-medium": "Northern English male",
+    "en_US-lessac-high": "US female, clear",
+    "en_US-amy-medium": "US female",
+    "en_US-kristin-medium": "US female, warm",
+}
+PIPER_SAMPLES = "https://rhasspy.github.io/piper-samples/"
 
-    Windows keeps one PowerShell process running with the built-in speech engine and feeds it
-    lines on stdin (fast after the first line). macOS uses `say`; Linux uses spd-say or espeak.
-    """
+
+class WindowsSpeech:
+    """Windows' built-in speech engine (robotic, but always there). One PowerShell process
+    stays running and speaks lines from stdin in order."""
 
     def __init__(self, cfg: dict):
         self.cfg = cfg
         self.proc: subprocess.Popen | None = None
-        self.lines: deque[str] = deque()
-        self.wake = threading.Event()
-        self.failed = False
-        self.speaking = False
-        threading.Thread(target=self._run, daemon=True).start()
 
-    def say(self, text: str) -> None:
-        self.lines.append(text)
-        self.wake.set()
-
-    def _windows_script(self) -> str:
+    def _script(self) -> str:
         name = self.cfg.get("voice_name") or ""
         select = f"try {{ $s.SelectVoice({_ps_quote(name)}) }} catch {{ }};" if name else ""
         rate = max(-10, min(10, int(self.cfg.get("voice_rate", 1))))
@@ -692,31 +700,201 @@ class Voice:
                 "while ($true) { $l = [Console]::In.ReadLine(); if ($l -eq $null) { break };"
                 " if ($l.Trim()) { $s.Speak($l) } }")
 
-    def _speak_windows(self, text: str) -> None:
+    def speak(self, text: str) -> None:
+        if os.name != "nt":
+            return self._speak_other(text)
         if self.proc is None or self.proc.poll() is not None:
             self.proc = subprocess.Popen(
-                ["powershell", "-NoProfile", "-Command", self._windows_script()],
+                ["powershell", "-NoProfile", "-Command", self._script()],
                 stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                 creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
         self.proc.stdin.write((text + "\n").encode("utf-8"))
-        self.proc.stdin.flush()  # PowerShell queues lines and speaks them in order
+        self.proc.stdin.flush()
 
     def _speak_other(self, text: str) -> None:
         if sys.platform == "darwin":
-            cmd = ["say"]
-            if self.cfg.get("voice_name"):
-                cmd += ["-v", self.cfg["voice_name"]]
-            if int(self.cfg.get("voice_rate", 1)) > 50:
-                cmd += ["-r", str(self.cfg["voice_rate"])]
-            subprocess.run(cmd + [text], timeout=60)
+            subprocess.run(["say", text], timeout=60)
             return
         for tool in ("spd-say", "espeak"):
             if shutil.which(tool):
                 subprocess.run([tool, "--wait", text] if tool == "spd-say" else [tool, text], timeout=60)
                 return
-        if not self.failed:
-            self.failed = True
-            log("voice is on but no speech engine was found (install espeak)", RED)
+        raise RuntimeError("no speech engine found (install espeak)")
+
+    def close(self) -> None:
+        if self.proc and self.proc.poll() is None:
+            self.proc.stdin.close()
+            self.proc.wait(timeout=60)
+
+
+def play_wav(path: Path) -> None:
+    """Plays a WAV file and returns when it's done."""
+    if os.name == "nt":
+        import winsound
+        winsound.PlaySound(str(path), winsound.SND_FILENAME)
+    elif sys.platform == "darwin":
+        subprocess.run(["afplay", str(path)], timeout=120)
+    else:
+        for tool in ("paplay", "aplay", "ffplay"):
+            if shutil.which(tool):
+                extra = ["-nodisp", "-autoexit", "-loglevel", "quiet"] if tool == "ffplay" else []
+                subprocess.run([tool, *extra, str(path)], timeout=120)
+                return
+        raise RuntimeError("no audio player found (install pulseaudio-utils or alsa-utils)")
+
+
+class PiperSpeech:
+    """Piper: free neural text-to-speech that runs on your PC. Sounds far more natural than the
+    Windows voice. The first run installs the piper-tts package and downloads the voice (60-120 MB)."""
+
+    def __init__(self, cfg: dict):
+        self.cfg = cfg
+        self.voice = None
+        self.ready = threading.Event()
+        self.error: str | None = None
+        threading.Thread(target=self._prepare, daemon=True).start()
+
+    def _import(self):
+        try:
+            from piper import PiperVoice
+            return PiperVoice
+        except ImportError:
+            pass
+        log("Installing the natural voice engine (pip install piper-tts), one time only...", CYN)
+        proc = subprocess.run([sys.executable, "-m", "pip", "install", "--disable-pip-version-check", "piper-tts"],
+                              capture_output=True, text=True)
+        if proc.returncode != 0:
+            raise RuntimeError("couldn't install piper-tts: " + (proc.stderr.strip().splitlines() or ["?"])[-1])
+        import importlib
+        import site
+        importlib.invalidate_caches()
+        try:
+            site.addsitedir(site.getusersitepackages())  # pip may have done a per-user install
+        except Exception:
+            pass
+        from piper import PiperVoice
+        return PiperVoice
+
+    def _model_path(self) -> Path:
+        name = str(self.cfg.get("piper_voice") or "en_US-ryan-high")
+        if name.endswith(".onnx"):  # a model file you downloaded yourself
+            return Path(name).expanduser()
+        folder = STATE_DIR / "voices"
+        onnx = folder / f"{name}.onnx"
+        cfg_json = folder / f"{name}.onnx.json"
+        if onnx.exists() and cfg_json.exists():
+            return onnx
+        try:
+            lang, speaker, quality = name.split("-")
+        except ValueError:
+            raise RuntimeError(f"piper_voice '{name}' should look like en_US-ryan-high")
+        base = (f"https://huggingface.co/rhasspy/piper-voices/resolve/main/"
+                f"{lang.split('_')[0]}/{lang}/{speaker}/{quality}/{name}")
+        folder.mkdir(parents=True, exist_ok=True)
+        import urllib.request
+        for url, dest in ((base + ".onnx.json", cfg_json), (base + ".onnx", onnx)):
+            log(f"Downloading voice {dest.name}...", CYN)
+            part = dest.with_name(dest.name + ".part")
+            with urllib.request.urlopen(url, timeout=60) as r, open(part, "wb") as f:
+                shutil.copyfileobj(r, f, 1 << 20)
+            os.replace(part, dest)
+        return onnx
+
+    def _prepare(self) -> None:
+        try:
+            PiperVoice = self._import()
+            path = self._model_path()
+            self.voice = PiperVoice.load(str(path))
+            log(f"natural voice ready ({path.stem})", CYN)
+        except Exception as e:
+            self.error = str(e)
+            log(f"natural voice unavailable, using the Windows voice: {e}", RED)
+        finally:
+            self.ready.set()
+
+    def render(self, text: str, out: Path) -> bool:
+        if not self.ready.is_set() or self.voice is None:
+            return False
+        import wave
+        syn = None
+        speed = float(self.cfg.get("voice_speed") or 1.0)
+        if speed != 1.0:
+            from piper import SynthesisConfig
+            syn = SynthesisConfig(length_scale=1.0 / max(0.5, min(2.0, speed)))
+        with wave.open(str(out), "wb") as wf:
+            self.voice.synthesize_wav(text, wf, syn_config=syn)
+        return True
+
+
+class ElevenLabsSpeech:
+    """ElevenLabs: the most natural voices. Needs an ElevenLabs API key and uses its credits."""
+
+    def __init__(self, cfg: dict):
+        self.key = os.environ.get("ELEVENLABS_API_KEY") or cfg.get("elevenlabs_api_key") or ""
+        self.voice_id = cfg.get("elevenlabs_voice_id") or ""
+        self.model = cfg.get("elevenlabs_model") or "eleven_flash_v2_5"
+        self.error = None
+        if not self.key:
+            self.error = "set ELEVENLABS_API_KEY (or elevenlabs_api_key in config.toml)"
+        elif not self.voice_id:
+            self.error = "set elevenlabs_voice_id in config.toml"
+        if self.error:
+            log(f"ElevenLabs voice unavailable: {self.error}", RED)
+
+    def render(self, text: str, out: Path) -> bool:
+        if self.error:
+            return False
+        import urllib.request
+        import wave
+        req = urllib.request.Request(
+            f"https://api.elevenlabs.io/v1/text-to-speech/{self.voice_id}?output_format=pcm_22050",
+            data=json.dumps({"text": text, "model_id": self.model}).encode(),
+            headers={"xi-api-key": self.key, "Content-Type": "application/json"}, method="POST")
+        with urllib.request.urlopen(req, timeout=30) as r:
+            pcm = r.read()
+        with wave.open(str(out), "wb") as wf:
+            wf.setnchannels(1)
+            wf.setsampwidth(2)
+            wf.setframerate(22050)
+            wf.writeframes(pcm)
+        return True
+
+
+class Voice:
+    """Reads lines aloud one at a time, so two quips never talk over each other.
+    Uses the configured engine and falls back (ElevenLabs -> Piper -> Windows) if one isn't working."""
+
+    def __init__(self, cfg: dict):
+        self.cfg = cfg
+        engine = str(cfg.get("voice_engine") or "piper").lower()
+        self.engines: list = []
+        if engine == "elevenlabs":
+            self.engines.append(ElevenLabsSpeech(cfg))
+        if engine in ("elevenlabs", "piper"):
+            self.engines.append(PiperSpeech(cfg))
+        self.fallback = WindowsSpeech(cfg)
+        self.lines: deque[str] = deque()
+        self.wake = threading.Event()
+        self.speaking = False
+        self.n = 0
+        (STATE_DIR / "tts").mkdir(parents=True, exist_ok=True)
+        threading.Thread(target=self._run, daemon=True).start()
+
+    def say(self, text: str) -> None:
+        self.lines.append(text)
+        self.wake.set()
+
+    def _speak(self, text: str) -> None:
+        for engine in self.engines:
+            self.n += 1
+            out = STATE_DIR / "tts" / f"line{self.n % 4}.wav"
+            try:
+                if engine.render(text, out):
+                    play_wav(out)
+                    return
+            except Exception as e:
+                log(f"{type(engine).__name__} failed, trying the next voice: {e}", RED)
+        self.fallback.speak(text)
 
     def _run(self) -> None:
         while True:
@@ -726,28 +904,37 @@ class Voice:
                 text = self.lines.popleft()
                 self.speaking = True
                 try:
-                    if os.name == "nt":
-                        self._speak_windows(text)
-                    else:
-                        self._speak_other(text)
+                    self._speak(text)
                 except Exception as e:
-                    self.proc = None
                     log(f"voice failed: {e}", RED)
                 finally:
                     self.speaking = False
 
+    def wait_ready(self, timeout: float = 600) -> None:
+        for engine in self.engines:
+            if isinstance(engine, PiperSpeech):
+                engine.ready.wait(timeout)
+
+    def finish(self) -> None:
+        while self.lines or self.speaking:
+            time.sleep(0.2)
+        self.fallback.close()
+
 
 def list_voices() -> int:
+    print("Natural voices (voice_engine = \"piper\"). Listen to them at " + PIPER_SAMPLES)
+    for name, desc in PIPER_VOICES.items():
+        print(f"  {name:38} {desc}")
+    print("  ...and many more on that page. Put the name in config.toml:  piper_voice = 'en_GB-alan-medium'")
+    print("\nWindows voices (voice_engine = \"windows\"):")
     if os.name == "nt":
         script = ("Add-Type -AssemblyName System.Speech;"
                   "(New-Object System.Speech.Synthesis.SpeechSynthesizer).GetInstalledVoices() |"
-                  " ForEach-Object { $_.VoiceInfo.Name + '  (' + $_.VoiceInfo.Gender + ', ' + $_.VoiceInfo.Culture + ')' }")
+                  " ForEach-Object { '  ' + $_.VoiceInfo.Name + '  (' + $_.VoiceInfo.Gender + ')' }")
         subprocess.run(["powershell", "-NoProfile", "-Command", script])
-    elif sys.platform == "darwin":
-        subprocess.run(["say", "-v", "?"])
+        print("  Put the name in config.toml:  voice_name = 'Microsoft David Desktop'")
     else:
-        print("Linux: voices come from espeak (espeak --voices).")
-    print("\nPut the name in config.toml, e.g.  voice_name = 'Microsoft David Desktop'")
+        print("  (only on Windows)")
     return 0
 
 
@@ -964,13 +1151,10 @@ def main() -> int:
         cfg["model"] = args.model
     if args.say:
         v = Voice(cfg)
+        v.wait_ready()  # first run: install + download before testing
         v.say(args.say)
-        time.sleep(0.5)
-        while v.lines or v.speaking:
-            time.sleep(0.2)
-        if v.proc:
-            v.proc.stdin.close()
-            v.proc.wait(timeout=60)
+        time.sleep(0.3)
+        v.finish()
         return 0
     if args.install:
         if packaged_mod_dir():
@@ -982,7 +1166,7 @@ def main() -> int:
         cfg["model"] = "claude-opus-5-5"
 
     print(f"{RED}HECKLR//{RST} {DIM}backend={backend} model={cfg['model']} savagery={cfg['savagery']} "
-          f"chattiness={cfg['chattiness']} voice={'on' if cfg['voice'] else 'off'}{RST}")
+          f"chattiness={cfg['chattiness']} voice={cfg['voice_engine'] if cfg['voice'] else 'off'}{RST}")
     if "_path" not in cfg and not args.simulate:
         log("No config.toml found; using defaults. Copy config.example.toml to config.toml to change them.", DIM)
 

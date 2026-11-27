@@ -19,8 +19,8 @@ ROOT = Path(__file__).resolve().parent
 MOD_PATH = "bin/x64/plugins/cyber_engine_tweaks/mods/heckler"
 
 VOICES_BAT = r"""@echo off
-rem Lists the speech voices installed on this PC (for voice_name in companion\config.toml),
-rem then says a test line with the voice that's configured now.
+rem Lists the voices you can pick, then says a test line with the configured voice.
+rem The first run also sets up the natural voice (installs piper-tts, downloads ~120 MB).
 cd /d "%~dp0companion"
 if not exist config.toml copy config.example.toml config.toml >nul
 where py >nul 2>nul && (py -3 heckler.py --list-voices) || (python heckler.py --list-voices)
@@ -62,9 +62,12 @@ In game
   position/size, Roast me now). Bind hotkeys under CET overlay > Bindings > HECKLR.
 
 Voice
-  Lines are read aloud by Windows' built-in speech engine. Turn it off with the
-  "Speak lines aloud" checkbox in game. To pick a different voice, double-click
-  "List voices.bat" and put the name in companion\\config.toml as voice_name.
+  Lines are read aloud with a natural-sounding voice (Piper) that runs on your PC.
+  The first start installs it and downloads the voice (~120 MB); until then the
+  Windows voice fills in. Double-click "List voices.bat" to set it up and hear it.
+  Pick another voice with piper_voice in companion\\config.toml (listen to them at
+  https://rhasspy.github.io/piper-samples/). Turn speech off with the "Speak lines
+  aloud" checkbox in game.
 
 Settings
   companion\\config.toml is created the first time you start it. Change how mean

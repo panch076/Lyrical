@@ -1,5 +1,6 @@
 # Nothing is required for the default setup (Claude Code backend, no screenshots).
 # Optional:
+piper-tts>=1.3  # natural voice (installed automatically the first time it's needed)
 mss>=9          # screenshots = true
 pillow>=10      # screenshots = true
 anthropic>=1.0  # backend = "api"

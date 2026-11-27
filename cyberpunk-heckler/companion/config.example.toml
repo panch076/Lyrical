@@ -61,12 +61,31 @@ screenshot_events = ["death", "crash", "fall_damage", "roast_request", "idle", "
 # ---------------------------------------------------------------------------
 # Voice
 #
-# Reads each line aloud. Windows uses its built-in speech engine, macOS uses `say`,
-# Linux uses espeak or spd-say if installed. The "Speak lines aloud" checkbox in the
-# in-game HECKLR settings window overrides this once you've used it.
+# Reads each line aloud. The "Speak lines aloud" checkbox in the in-game HECKLR
+# settings window overrides `voice` once you've used it.
+#
+#   "piper" (default): natural-sounding neural voices that run on your PC, free and offline.
+#            First start installs the piper-tts package and downloads the voice (~60-120 MB).
+#            Until that's done (and if it ever fails) the Windows voice fills in.
+#   "elevenlabs": the most natural voices. Needs an ElevenLabs API key and uses its credits.
+#   "windows": Windows' built-in voice. Robotic, but nothing to install.
 #
 # Test it:            python heckler.py --say "Nice driving, choom."
-# See your voices:    python heckler.py --list-voices
+# See the voices:     python heckler.py --list-voices
 voice = true
-voice_name = ''     # Windows example: 'Microsoft David Desktop'. Empty = system default.
-voice_rate = 1      # Windows: -10..10. macOS: words per minute if > 50.
+voice_engine = "piper"
+
+# Piper voice. Listen to them all at https://rhasspy.github.io/piper-samples/
+# e.g. en_US-ryan-high, en_US-norman-medium, en_GB-alan-medium, en_US-lessac-high
+piper_voice = "en_US-ryan-high"
+voice_speed = 1.0   # 0.5 - 2.0
+
+# ElevenLabs: put the key in the ELEVENLABS_API_KEY environment variable (or here),
+# and a voice ID from your ElevenLabs voice library.
+elevenlabs_api_key = ''
+elevenlabs_voice_id = ''
+elevenlabs_model = "eleven_flash_v2_5"   # fastest; "eleven_multilingual_v2" is richer but slower
+
+# Windows voice (also the backup voice).
+voice_name = ''     # e.g. 'Microsoft David Desktop'. Empty = system default.
+voice_rate = 1      # -10..10
