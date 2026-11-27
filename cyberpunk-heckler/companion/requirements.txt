@@ -1,6 +1,7 @@
 # Nothing is required for the default setup (Claude Code backend, no screenshots).
 # Optional:
-piper-tts>=1.3  # natural voice (installed automatically the first time it's needed)
+kokoro-onnx>=0.4  # natural voice, the default (installed automatically the first time it's needed)
+piper-tts>=1.3    # voice_engine = "piper" (installed automatically if chosen)
 mss>=9          # screenshots = true
 pillow>=10      # screenshots = true
 anthropic>=1.0  # backend = "api"

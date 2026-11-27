@@ -52,7 +52,8 @@ DEFAULTS = {
     "voice": True,
     "voice_name": "",
     "voice_rate": 1,
-    "voice_engine": "piper",
+    "voice_engine": "kokoro",
+    "kokoro_voice": "am_michael",
     "piper_voice": "en_US-ryan-high",
     "voice_speed": 1.0,
     "elevenlabs_api_key": "",
@@ -743,6 +744,116 @@ def play_wav(path: Path) -> None:
         raise RuntimeError("no audio player found (install pulseaudio-utils or alsa-utils)")
 
 
+def ensure_package(module: str, package: str):
+    """Imports `module`, pip-installing `package` the first time if needed."""
+    import importlib
+    try:
+        return importlib.import_module(module)
+    except ImportError:
+        pass
+    log(f"Installing the natural voice engine (pip install {package}), one time only...", CYN)
+    proc = subprocess.run([sys.executable, "-m", "pip", "install", "--disable-pip-version-check", package],
+                          capture_output=True, text=True)
+    if proc.returncode != 0:
+        raise RuntimeError(f"couldn't install {package}: " + (proc.stderr.strip().splitlines() or ["?"])[-1])
+    import site
+    importlib.invalidate_caches()
+    try:
+        site.addsitedir(site.getusersitepackages())  # pip may have done a per-user install
+    except Exception:
+        pass
+    return importlib.import_module(module)
+
+
+def download(url: str, dest: Path) -> None:
+    import urllib.request
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    part = dest.with_name(dest.name + ".part")
+    with urllib.request.urlopen(url, timeout=60) as r, open(part, "wb") as f:
+        total = int(r.headers.get("Content-Length") or 0)
+        done, shown = 0, -1
+        log(f"Downloading {dest.name}" + (f" ({total // 1_000_000} MB)..." if total else "..."), CYN)
+        while chunk := r.read(1 << 20):
+            f.write(chunk)
+            done += len(chunk)
+            if total and done * 4 // total > shown:  # 25% steps
+                shown = done * 4 // total
+                if 0 < shown < 4:
+                    log(f"  {dest.name}: {shown * 25}%", DIM)
+    os.replace(part, dest)
+
+
+def write_wav(out: Path, samples, rate: int) -> None:
+    import wave
+    import numpy as np
+    pcm = (np.clip(samples, -1.0, 1.0) * 32767).astype("<i2").tobytes()
+    with wave.open(str(out), "wb") as wf:
+        wf.setnchannels(1)
+        wf.setsampwidth(2)
+        wf.setframerate(rate)
+        wf.writeframes(pcm)
+
+
+KOKORO_FILES = "https://github.com/thewh1teagle/kokoro-onnx/releases/download/model-files-v1.0/"
+KOKORO_VOICES = {
+    "am_michael": "US male, natural and warm (default)",
+    "am_puck": "US male, playful",
+    "am_fenrir": "US male, rougher",
+    "am_eric": "US male",
+    "am_onyx": "US male, deep",
+    "bm_george": "British male",
+    "bm_lewis": "British male, deeper",
+    "af_heart": "US female, the most natural one",
+    "af_bella": "US female",
+    "bf_emma": "British female",
+}
+
+
+class KokoroSpeech:
+    """Kokoro: free neural text-to-speech that runs on your PC and sounds close to the paid
+    services. The first run installs kokoro-onnx and downloads the model (~350 MB)."""
+
+    def __init__(self, cfg: dict):
+        self.cfg = cfg
+        self.kokoro = None
+        self.ready = threading.Event()
+        threading.Thread(target=self._prepare, daemon=True).start()
+
+    def _prepare(self) -> None:
+        try:
+            mod = ensure_package("kokoro_onnx", "kokoro-onnx")
+            folder = STATE_DIR / "voices" / "kokoro"
+            files = {}
+            for name in ("kokoro-v1.0.onnx", "voices-v1.0.bin"):
+                files[name] = folder / name
+                if not files[name].exists():
+                    download(KOKORO_FILES + name, files[name])
+            self.kokoro = mod.Kokoro(str(files["kokoro-v1.0.onnx"]), str(files["voices-v1.0.bin"]))
+            voice = self.voice()
+            if voice not in self.kokoro.get_voices():
+                log(f"kokoro_voice '{voice}' doesn't exist, using am_michael. See --list-voices.", RED)
+                self.cfg["kokoro_voice"] = "am_michael"
+            log(f"natural voice ready (Kokoro, {self.voice()})", CYN)
+        except Exception as e:
+            self.kokoro = None
+            log(f"Kokoro voice unavailable, using the Windows voice: {e}", RED)
+        finally:
+            self.ready.set()
+
+    def voice(self) -> str:
+        return str(self.cfg.get("kokoro_voice") or "am_michael")
+
+    def render(self, text: str, out: Path) -> bool:
+        if not self.ready.is_set() or self.kokoro is None:
+            return False
+        voice = self.voice()
+        lang = "en-gb" if voice.startswith("b") else "en-us"
+        speed = max(0.5, min(2.0, float(self.cfg.get("voice_speed") or 1.0)))
+        samples, rate = self.kokoro.create(text, voice=voice, speed=speed, lang=lang)
+        write_wav(out, samples, rate)
+        return True
+
+
 class PiperSpeech:
     """Piper: free neural text-to-speech that runs on your PC. Sounds far more natural than the
     Windows voice. The first run installs the piper-tts package and downloads the voice (60-120 MB)."""
@@ -755,25 +866,7 @@ class PiperSpeech:
         threading.Thread(target=self._prepare, daemon=True).start()
 
     def _import(self):
-        try:
-            from piper import PiperVoice
-            return PiperVoice
-        except ImportError:
-            pass
-        log("Installing the natural voice engine (pip install piper-tts), one time only...", CYN)
-        proc = subprocess.run([sys.executable, "-m", "pip", "install", "--disable-pip-version-check", "piper-tts"],
-                              capture_output=True, text=True)
-        if proc.returncode != 0:
-            raise RuntimeError("couldn't install piper-tts: " + (proc.stderr.strip().splitlines() or ["?"])[-1])
-        import importlib
-        import site
-        importlib.invalidate_caches()
-        try:
-            site.addsitedir(site.getusersitepackages())  # pip may have done a per-user install
-        except Exception:
-            pass
-        from piper import PiperVoice
-        return PiperVoice
+        return ensure_package("piper", "piper-tts").PiperVoice
 
     def _model_path(self) -> Path:
         name = str(self.cfg.get("piper_voice") or "en_US-ryan-high")
@@ -790,14 +883,8 @@ class PiperSpeech:
             raise RuntimeError(f"piper_voice '{name}' should look like en_US-ryan-high")
         base = (f"https://huggingface.co/rhasspy/piper-voices/resolve/main/"
                 f"{lang.split('_')[0]}/{lang}/{speaker}/{quality}/{name}")
-        folder.mkdir(parents=True, exist_ok=True)
-        import urllib.request
         for url, dest in ((base + ".onnx.json", cfg_json), (base + ".onnx", onnx)):
-            log(f"Downloading voice {dest.name}...", CYN)
-            part = dest.with_name(dest.name + ".part")
-            with urllib.request.urlopen(url, timeout=60) as r, open(part, "wb") as f:
-                shutil.copyfileobj(r, f, 1 << 20)
-            os.replace(part, dest)
+            download(url, dest)
         return onnx
 
     def _prepare(self) -> None:
@@ -866,11 +953,13 @@ class Voice:
 
     def __init__(self, cfg: dict):
         self.cfg = cfg
-        engine = str(cfg.get("voice_engine") or "piper").lower()
+        engine = str(cfg.get("voice_engine") or "kokoro").lower()
         self.engines: list = []
         if engine == "elevenlabs":
             self.engines.append(ElevenLabsSpeech(cfg))
-        if engine in ("elevenlabs", "piper"):
+        if engine in ("elevenlabs", "kokoro"):
+            self.engines.append(KokoroSpeech(cfg))
+        if engine == "piper":
             self.engines.append(PiperSpeech(cfg))
         self.fallback = WindowsSpeech(cfg)
         self.lines: deque[str] = deque()
@@ -912,7 +1001,7 @@ class Voice:
 
     def wait_ready(self, timeout: float = 600) -> None:
         for engine in self.engines:
-            if isinstance(engine, PiperSpeech):
+            if hasattr(engine, "ready"):
                 engine.ready.wait(timeout)
 
     def finish(self) -> None:
@@ -922,7 +1011,11 @@ class Voice:
 
 
 def list_voices() -> int:
-    print("Natural voices (voice_engine = \"piper\"). Listen to them at " + PIPER_SAMPLES)
+    print("Kokoro voices (voice_engine = \"kokoro\", the default):")
+    for name, desc in KOKORO_VOICES.items():
+        print(f"  {name:38} {desc}")
+    print("  Put the name in config.toml:  kokoro_voice = 'bm_george'")
+    print("\nPiper voices (voice_engine = \"piper\"). Listen to them at " + PIPER_SAMPLES)
     for name, desc in PIPER_VOICES.items():
         print(f"  {name:38} {desc}")
     print("  ...and many more on that page. Put the name in config.toml:  piper_voice = 'en_GB-alan-medium'")

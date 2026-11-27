@@ -64,21 +64,26 @@ screenshot_events = ["death", "crash", "fall_damage", "roast_request", "idle", "
 # Reads each line aloud. The "Speak lines aloud" checkbox in the in-game HECKLR
 # settings window overrides `voice` once you've used it.
 #
-#   "piper" (default): natural-sounding neural voices that run on your PC, free and offline.
-#            First start installs the piper-tts package and downloads the voice (~60-120 MB).
+#   "kokoro" (default): very natural neural voices that run on your PC, free and offline.
+#            First start installs kokoro-onnx and downloads the model (~350 MB).
 #            Until that's done (and if it ever fails) the Windows voice fills in.
+#   "piper": lighter neural voices (~120 MB), a bit less natural than Kokoro.
 #   "elevenlabs": the most natural voices. Needs an ElevenLabs API key and uses its credits.
 #   "windows": Windows' built-in voice. Robotic, but nothing to install.
 #
 # Test it:            python heckler.py --say "Nice driving, choom."
 # See the voices:     python heckler.py --list-voices
 voice = true
-voice_engine = "piper"
+voice_engine = "kokoro"
+
+# Kokoro voice: am_michael, am_puck, am_fenrir, am_eric, am_onyx (US male), bm_george,
+# bm_lewis (British male), af_heart, af_bella (US female), bf_emma (British female).
+kokoro_voice = "am_michael"
+voice_speed = 1.0   # 0.5 - 2.0 (Kokoro and Piper)
 
 # Piper voice. Listen to them all at https://rhasspy.github.io/piper-samples/
 # e.g. en_US-ryan-high, en_US-norman-medium, en_GB-alan-medium, en_US-lessac-high
 piper_voice = "en_US-ryan-high"
-voice_speed = 1.0   # 0.5 - 2.0
 
 # ElevenLabs: put the key in the ELEVENLABS_API_KEY environment variable (or here),
 # and a voice ID from your ElevenLabs voice library.
