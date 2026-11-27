@@ -2,12 +2,17 @@
 
 A Cyberpunk 2077 mod that watches you play and makes snarky comments about it, written live by Claude through your Claude subscription. It notices when you:
 
-- die (and reload, and die again)
+- die (and reload, and die again), and who killed you
+- get into a fight, and who it's with: names, gangs, bosses
 - crash a car, and how fast you were going
+- set a new top-speed record (your best is saved between sessions)
+- buy or sell something, and what it was
 - run over civilians or cops, and raise your police heat
 - take a big hit, fall off something, or barely survive a fight
-- blow a pile of eddies, level up, or pick up a new objective
+- level up or pick up a new objective
 - stand still for four minutes
+
+It also hears what characters say, so it can roast your dialogue choices. It waits for people to finish talking before it speaks.
 
 Lines show up as in-game dialogue subtitles, `HECKLR: ...`, just like an NPC talking, and are read aloud. A speech-bubble overlay is available instead. You can also attach screenshots so Claude can see what happened.
 
@@ -33,7 +38,7 @@ Cyber Engine Tweaks mods can't open network connections, so the in-game half wri
 
 ## Install with Vortex
 
-1. Get [`dist/HECKLR-1.4.0.zip`](dist/HECKLR-1.4.0.zip), or build it with `python build_vortex.py`.
+1. Get [`dist/HECKLR-1.5.0.zip`](dist/HECKLR-1.5.0.zip), or build it with `python build_vortex.py`.
 2. In Vortex, with Cyberpunk 2077 selected, open **Mods** and drag the zip onto the **Drop File(s)** area, or use **Install From File**. Then enable and deploy it as usual.
 3. You also need Cyber Engine Tweaks, Python 3.11+, and Claude Code logged in with your Claude account (steps 1–3 below).
 4. Each time you play, run **Start HECKLR.bat** in `<game>\bin\x64\plugins\cyber_engine_tweaks\mods\heckler\` and leave it open. To get there from Vortex, right-click the mod and choose **Open in File Manager**. You can also add the .bat as a tool on the Vortex dashboard to start it with one click.
@@ -97,5 +102,6 @@ python tests/test_mod.py                                # runs the Lua mod in a 
 
 - The game-state calls (health, vehicles, heat, journal, kill hooks) use Cyber Engine Tweaks' standard bindings. They're tested here against a fake CET, not a live copy of the game. Each call is wrapped in `pcall`, so if a game patch renames something, that one detector stops reporting and the rest keep working. Check the CET console for `[HECKLR]` if something seems quiet.
 - "Idle" fires after 4 minutes without moving. That can be a long conversation or a braindance. HECKLR is told it might be a cutscene, and roasts you anyway.
+- Dialogue is read from the game's subtitle feed. Opponents come from who hits you and who you hit, and shopping from comparing your inventory before and after a vendor or ripperdoc menu. Like the rest, these are tested against a fake CET, and each one fails quietly on its own if a game patch changes it.
 - Kills are counted from NPC death hooks. Kills by companions or other NPCs during your fights may be counted as yours.
 - Only the companion talks to Claude. It sends event descriptions and game stats, plus screenshots if you turn them on. Nothing else leaves your PC.

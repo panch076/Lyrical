@@ -24,7 +24,7 @@ MOD = Path(__file__).resolve().parents[1] / "mod" / "heckler" / "init.lua"
 FAKE_CET = r"""
 W = { health = 100, dead = false, money = 5000, level = 10, combat = 0, wanted = 0,
       vehicle = nil, speed = 0, x = 0, y = 0, z = 0, hour = 21, paused = false,
-      objective = "Meet Rogue", playerExists = true }
+      objective = "Meet Rogue", playerExists = true, items = {}, dialog = nil }
 handlers, observers, hotkeys, drawn = {}, {}, {}, {}
 
 function registerForEvent(name, fn) handlers[name] = fn end
@@ -36,6 +36,22 @@ function ToVariant(x, typeName) return { value = x, typeName = typeName } end
 function CreateCRUID(n) return { hash = n } end
 scnDialogLineData = { new = function() return {} end }
 scnDialogLineType = { Regular = "Regular" }
+function FromVariant(x) return x end
+function EnumInt(x) return x end
+function EnumValueToString(enum, v) return v end
+TDBID = { ToStringDEBUG = function(x) return x end }
+ItemID = { GetTDBID = function(id) return id.tdb end }
+itemNames = {}
+TweakDB = { GetRecord = function(_, tdb) return { DisplayName = function() return tdb end } end }
+
+function makeItem(tdb, qty, name)
+  itemNames[tdb] = name
+  return { GetID = function() return { tdb = tdb } end, GetQuantity = function() return qty end }
+end
+
+function makeHit(attacker)
+  return { attackData = { GetInstigator = function() return attacker end } }
+end
 
 gamedataStatPoolType = { Health = "Health" }
 gamedataStatType = { Level = "Level" }
@@ -50,6 +66,8 @@ function GetAllBlackboardDefs() return bbDefs end
 
 local player = {}
 function player:GetEntityID() return { hash = 1 } end
+function player:IsPlayer() return true end
+playerObj = player
 function player:IsDead() return W.dead end
 function player:GetWorldPosition() return { x = W.x, y = W.y, z = W.z } end
 
@@ -57,9 +75,15 @@ local veh = {}
 function veh:GetCurrentSpeed() return W.speed end
 function veh:GetDisplayName() return W.vehicle end
 
-function makeNpc(hash)
+function makeNpc(hash, name, faction, rarity, civilian)
   local npc = {}
   function npc:GetEntityID() return { hash = hash } end
+  function npc:IsPlayer() return false end
+  function npc:GetDisplayName() return name end
+  function npc:GetRecord() return { Affiliation = function() return { LocalizedName = function() return faction end } end } end
+  function npc:GetPuppetRarity() return { Type = function() return rarity or "Normal" end } end
+  function npc:IsCharacterCivilian() return civilian == true end
+  function npc:IsCharacterPolice() return false end
   return npc
 end
 
@@ -67,12 +91,16 @@ blackboardWrites = {}
 Game = {
   GetPlayer = function() if W.playerExists then return player end return nil end,
   GetStatPoolsSystem = function() return { GetStatPoolValue = function(_, id, t, perc) return W.health end } end,
-  GetTransactionSystem = function() return { GetItemQuantity = function() return W.money end } end,
+  GetTransactionSystem = function() return {
+    GetItemQuantity = function() return W.money end,
+    GetItemList = function() return true, W.items end } end,
+  GetLocalizedTextByKey = function(k) return itemNames[k] end,
   GetStatsSystem = function() return { GetStatValue = function() return W.level end } end,
   GetBlackboardSystem = function() return {
     GetLocalInstanced = function() return { GetInt = function() return W.combat end } end,
     Get = function(_, def)
       return { GetInt = function() return W.wanted end,
+               GetVariant = function() return W.dialog end,
                SetVariant = function(_, k, v) table.insert(blackboardWrites, { key = k, variant = v }) end }
     end } end,
   GetMountedVehicle = function() if W.vehicle then return veh end return nil end,
@@ -164,13 +192,32 @@ def main():
         check("speed_demon" in kinds, "speed_demon at 198 km/h")
         crash = [e for e in evs if e["type"] == "crash"]
         check(len(crash) == 1 and crash[0]["data"]["fromKmh"] == 198, f"crash from 198 km/h: {crash}")
+        rec = [e for e in evs if e["type"] == "speed_record"]
+        check(len(rec) == 1 and rec[0]["data"]["kmh"] == 198 and rec[0]["data"]["previous"] == 0,
+              f"one speed record at 198 km/h, reported after the peak: {[e['data'] for e in rec]}")
         g.run(1.0, vehicle=None, speed=0)
         check("vehicle_exit" in g.kinds(), "vehicle_exit")
+        g.run(1.0, vehicle="Quadra Type-66", speed=0)
+        g.run(1.0, speed=45)   # 162 km/h: not a record
+        g.run(1.0, speed=60)   # 216 km/h: new record...
+        g.run(1.0, speed=61)
+        g.run(0.5, speed=40)   # ...reported once it slows down
+        g.run(0.5, vehicle=None, speed=0)
+        rec = [e["data"] for e in g.events() if e["type"] == "speed_record"]
+        check(len(rec) == 1 and rec[0]["kmh"] == 220 and rec[0]["previous"] == 198, f"beat the record: {rec}")
 
         print("combat, kill, death")
+        claw = lua_g.makeNpc(77, "Tyger Claws Ganger", "Tyger Claws")
+        boss = lua_g.makeNpc(78, "Oda", "Arasaka", "Boss")
+        lua_g.observers["NPCPuppet::OnHit"](claw, lua_g.makeHit(lua_g.playerObj))      # you shoot a ganger
         g.run(0.5, combat=1)
-        lua_g.observers["NPCPuppet::OnDeath"](lua_g.makeNpc(77))
-        lua_g.observers["NPCPuppet::OnDeath"](lua_g.makeNpc(77))  # same NPC twice
+        lua_g.observers["PlayerPuppet::OnHit"](lua_g.playerObj, lua_g.makeHit(boss))   # the boss hits you
+        g.run(3.0)
+        fw = [e["data"] for e in g.events() if e["type"] == "fight_with"]
+        check(len(fw) == 1 and fw[0]["count"] == 2 and "Oda" in fw[0]["bosses"]
+              and fw[0]["factions"].get("Tyger Claws") == 1, f"fight_with names the opponents: {fw}")
+        lua_g.observers["NPCPuppet::OnDeath"](claw)
+        lua_g.observers["ScriptedPuppet::OnDeath"](claw)  # same NPC through the parent class hook
         g.run(0.3, health=90)
         g.run(0.3, health=40)
         g.run(0.3, health=15)
@@ -182,6 +229,10 @@ def main():
         check("low_health" in kinds, "low_health")
         death = [e for e in evs if e["type"] == "death"]
         check(len(death) == 1 and death[0]["data"]["inCombat"], f"death in combat: {death}")
+        check(death and death[0]["data"].get("killedBy", {}).get("name") == "Oda", "death knows the killer")
+        kill = [e["data"] for e in evs if e["type"] == "kill"]
+        check(kill and kill[0].get("name") == "Tyger Claws Ganger" and kill[0].get("faction") == "Tyger Claws",
+              f"kill names the victim: {kill}")
         g.run(1.0)
         check("death" not in g.kinds(), "death reported once")
 
@@ -211,6 +262,44 @@ def main():
         check("tick" in kinds, "periodic tick")
         g.run(1.0, x=10)
         check("back_from_idle" in g.kinds(), "back_from_idle")
+
+        print("shopping")
+        lua_g.W.items = g.lua.table(lua_g.makeItem("Items.Ammo", 120, "Rifle Ammo"),
+                                    lua_g.makeItem("Items.Katana", 1, "Satori"),
+                                    lua_g.makeItem("Items.Junk", 6, "Junk"))
+        g.run(0.5, money=20000)
+        lua_g.observers["FullscreenVendorGameController::OnInitialize"](g.lua.table())
+        lua_g.W.items = g.lua.table(lua_g.makeItem("Items.Ammo", 220, "Rifle Ammo"),
+                                    lua_g.makeItem("Items.Katana", 1, "Satori"),
+                                    lua_g.makeItem("Items.Gorilla_Arms", 1, "Gorilla Arms"))
+        g.run(4.0, money=4200)
+        lua_g.observers["FullscreenVendorGameController::OnUninitialize"](g.lua.table())
+        g.run(4.0)
+        evs = g.events()
+        shopping = [e["data"] for e in evs if e["type"] == "shopping"]
+        check(len(shopping) == 1, f"one shopping event: {len(shopping)}")
+        if shopping:
+            d = shopping[0]
+            bought = {b["item"]: b["count"] for b in d["bought"]}
+            sold = {b["item"]: b["count"] for b in d["sold"]}
+            check(bought == {"Rifle Ammo": 100, "Gorilla Arms": 1} and sold == {"Junk": 6} and d["spent"] == 15800,
+                  f"bought/sold/spent: {bought} {sold} {d['spent']}")
+        check("big_spend" not in [e["type"] for e in evs], "no duplicate big_spend for the same purchase")
+
+        print("dialogue")
+        def line(text, name="", speaker=None):
+            t = g.lua.table(text=text, speakerName=name)
+            if speaker is not None:
+                t.speaker = speaker
+            return t
+        lua_g.W.dialog = g.lua.table(line("Choom, you look like hell.", "Jackie"))
+        g.run(1.0)
+        lua_g.W.dialog = g.lua.table(line("Long night.", speaker=lua_g.playerObj), line("Nice parking.", "HECKLR"))
+        g.run(2.0)
+        dlg = [e["data"] for e in g.events() if e["type"] == "dialogue"]
+        check([(d["speaker"], d["text"], d["you"]) for d in dlg] ==
+              [("Jackie", "Choom, you look like hell.", False), ("V", "Long night.", True)],
+              f"dialogue lines reported once each, HECKLR's own skipped: {dlg}")
 
         print("hotkeys")
         lua_g.hotkeys["heckler_roast"]()

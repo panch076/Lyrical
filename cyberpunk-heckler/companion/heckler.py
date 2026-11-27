@@ -297,6 +297,48 @@ def kmh(v) -> str:
     return f"{v} km/h" if v is not None else "unknown speed"
 
 
+def as_list(x) -> list:
+    """Lua sends an empty list as {}; accept both."""
+    if isinstance(x, list):
+        return x
+    if isinstance(x, dict):
+        return list(x.values())
+    return []
+
+
+def who(info: dict | None) -> str:
+    """'Oda (Arasaka, boss)' from the mod's NPC info."""
+    if not info:
+        return "someone"
+    name = info.get("name") or "someone"
+    extra = [info["faction"]] if info.get("faction") and info.get("faction") not in name else []
+    if "boss" in str(info.get("rank", "")).lower():
+        extra.append("boss")
+    return f"{name} ({', '.join(extra)})" if extra else name
+
+
+def foes(summary: dict | None) -> str:
+    if not summary:
+        return ""
+    factions = summary.get("factions") or {}
+    groups = ", ".join(f"{n} {f}" for f, n in factions.items()) if isinstance(factions, dict) else ""
+    names = ", ".join(as_list(summary.get("names")))
+    bosses = as_list(summary.get("bosses"))
+    txt = f"{summary.get('count', '?')} opponent(s)"
+    if groups:
+        txt += f" ({groups})"
+    if names:
+        txt += f", including {names}"
+    if bosses:
+        txt += f". BOSS: {', '.join(bosses)}"
+    return txt
+
+
+def items(lst) -> str:
+    return ", ".join(f"{i.get('count', 1)}x {i.get('item')}" if (i.get("count") or 1) > 1 else str(i.get("item"))
+                     for i in as_list(lst))
+
+
 def describe(ev: dict, sess: "Session") -> str:
     d, kind = ev.get("data") or {}, ev.get("type")
     st = ev.get("state") or {}
@@ -311,6 +353,10 @@ def describe(ev: dict, sess: "Session") -> str:
             bits.append("while in a vehicle")
         if not d.get("inCombat") and not d.get("inVehicle"):
             bits.append("and not even in combat")
+        if d.get("killedBy"):
+            bits.append(f"killed by {who(d['killedBy'])}")
+        if d.get("fightingAgainst"):
+            bits.append(f"fighting {foes(d['fightingAgainst'])}")
         return ", ".join(bits) + "."
     if kind == "session_start":
         if d.get("reloadAfterDeath"):
@@ -323,6 +369,30 @@ def describe(ev: dict, sess: "Session") -> str:
                 "and judge whatever the current state tells you.")
     if kind == "crash":
         return f"CRASHED {d.get('vehicle') or 'a vehicle'} going {kmh(d.get('fromKmh'))} to a dead stop. Crash #{c['crash']} this session."
+    if kind == "speed_record":
+        if not d.get("previous"):
+            return f"Set their first top-speed record: {kmh(d.get('kmh'))} in {d.get('vehicle') or 'a vehicle'}."
+        return (f"NEW TOP SPEED RECORD: {kmh(d.get('kmh'))} in {d.get('vehicle') or 'a vehicle'}, "
+                f"beating their old best of {kmh(d.get('previous'))}.")
+    if kind == "shopping":
+        where = d.get("vendor") or ("a ripperdoc" if d.get("at") == "ripperdoc" else "a vendor")
+        bits = [f"Went shopping at {where}"]
+        if as_list(d.get("bought")):
+            bits.append(f"bought {items(d['bought'])}")
+        if as_list(d.get("sold")):
+            bits.append(f"sold {items(d['sold'])}")
+        if d.get("spent"):
+            bits.append(f"{d['spent']:,} eddies spent")
+        if d.get("earned"):
+            bits.append(f"{d['earned']:,} eddies earned")
+        return "; ".join(bits) + "."
+    if kind == "fight_with":
+        return f"In a fight with {foes(d)}."
+    if kind == "dialogue":
+        return f"{'V (the player)' if d.get('you') else d.get('speaker')} said: \"{d.get('text')}\""
+    if kind == "conversation_ended":
+        return ("A conversation just ended (it's under RECENT DIALOGUE). React to what was said, "
+                "or to how V handled it. Don't just repeat their lines back.")
     if kind == "speed_demon":
         return f"Hit {kmh(d.get('kmh'))} in {d.get('vehicle') or 'a vehicle'} on city streets."
     if kind == "vehicle_enter":
@@ -340,14 +410,17 @@ def describe(ev: dict, sess: "Session") -> str:
         return "A fight started."
     if kind == "combat_end":
         txt = f"Won a fight: {d.get('seconds')}s, {d.get('kills')} kills, health went as low as {d.get('lowestHealth')}%"
+        if d.get("against"):
+            txt += f", against {foes(d['against'])}"
         return txt + (" (a very close call)." if (d.get("lowestHealth") or 100) < 15 else ".")
     if kind == "kill":
         where = " by running them over" if d.get("inVehicle") else ""
+        name = f" ({who(d)})" if d.get("name") else ""
         if d.get("victim") == "civilian":
-            return f"Took out a CIVILIAN{where}. Civilian casualties this session: {c['civilian']}."
+            return f"Took out a CIVILIAN{name}{where}. Civilian casualties this session: {c['civilian']}."
         if d.get("victim") == "police":
-            return f"Took out a police officer{where}. Cops dropped this session: {c['police']}."
-        return f"Dropped an enemy{where} ({d.get('how')})."
+            return f"Took out a police officer{name}{where}. Cops dropped this session: {c['police']}."
+        return f"Dropped {who(d) if d.get('name') else 'an enemy'}{where} ({d.get('how')})."
     if kind == "big_spend":
         return f"Spent {d.get('amount'):,} eddies. {d.get('balance'):,} left."
     if kind == "big_payday":
@@ -386,10 +459,21 @@ def priority(ev: dict) -> int:
         if (d.get("lowestHealth") or 100) < 15:
             return 70
         return 50 if (d.get("kills") or 0) >= 5 else 25
+    if kind == "kill" and "boss" in str(d.get("rank", "")).lower():
+        return 75
+    if kind == "speed_record":
+        return 55 if d.get("previous") else 40
+    if kind == "shopping":
+        return 60 if (d.get("spent") or 0) >= 10000 else 45
+    if kind == "fight_with":
+        return 70 if as_list(d.get("bosses")) else 35
+    if kind == "dialogue":
+        return 20 if d.get("you") else 0  # NPC lines are context; V's lines might get a jab
     return {
         "fall_damage": 70, "idle": 65, "wanted_up": 50, "level_up": 45, "big_spend": 40,
         "heavy_damage": 40, "big_payday": 35, "speed_demon": 35, "back_from_idle": 35,
         "wanted_cleared": 35, "low_health": 30, "objective": 20, "game_launch": 30, "companion_joined": 60,
+        "conversation_ended": 45,
         "combat_start": 10, "vehicle_enter": 10, "vehicle_exit": 5,
     }.get(kind, 0)
 
@@ -405,6 +489,9 @@ class Session:
         self.state: dict = {}
         self.muted = False
         self.voice: bool | None = None  # set by the in-game checkbox; None = use config.toml
+        self.dialogue: deque[tuple[float, str, str]] = deque(maxlen=16)  # (time, speaker, text)
+        self.last_dialogue_at = 0.0
+        self.conversation_lines = 0
         self.last_tick = 0.0
 
     def ingest(self, ev: dict) -> None:
@@ -437,12 +524,18 @@ class Session:
             self.muted = bool(d.get("muted"))
             if d.get("voice") is not None:
                 self.voice = bool(d["voice"])
+        elif kind == "dialogue":
+            self.dialogue.append((time.time(), "V" if d.get("you") else str(d.get("speaker") or "someone"),
+                                  str(d.get("text") or "")))
+            self.last_dialogue_at = time.time()
+            self.conversation_lines += 1
         if kind == "tick":
             self.last_tick = time.time()
 
     def remember(self, ev: dict) -> None:
-        if ev.get("type") in CONTROL_EVENTS:
+        if ev.get("type") in CONTROL_EVENTS or ev.get("type") == "dialogue":  # dialogue has its own transcript
             return
+        ev["_remembered"] = True
         self.history.append((time.time(), describe(ev, self)))
 
     def stats_line(self) -> str:
@@ -493,11 +586,15 @@ def build_prompt(batch: list[dict], sess: Session, has_image: bool) -> str:
     now = time.time()
     out = ["BACKGROUND (for callbacks only; don't recite it):",
            f"- Session so far: {sess.stats_line()}.", f"- Current state: {sess.state_line()}."]
-    in_history = sum(1 for ev in batch if ev.get("type") != "ambient")  # already logged by remember()
+    in_history = sum(1 for ev in batch if ev.get("_remembered"))  # already logged by remember()
     earlier = list(sess.history)[: -in_history or None]
     if earlier:
         out.append("EARLIER (oldest first):")
         out += [f"- {int(now - t)}s ago: {txt}" for t, txt in earlier[-10:]]
+    talk = [(t, spk, txt) for t, spk, txt in sess.dialogue if now - t < 180]
+    if talk:
+        out.append("RECENT DIALOGUE (what characters said out loud, oldest first):")
+        out += [f"- {spk}: {txt}" for _, spk, txt in talk[-12:]]
     if sess.quips:
         out.append("YOUR RECENT LINES (don't reuse their jokes, wording or structure):")
         out += [f"- {q}" for q in sess.quips]
@@ -1084,10 +1181,18 @@ class Heckler:
 
     # A batch is a burst of related events (heavy hit -> low health -> death) sent as one prompt.
     def pick_batch(self, now: float) -> list[dict] | None:
+        sess = self.sess
+        if sess.conversation_lines and now - sess.last_dialogue_at > 6:  # a conversation went quiet
+            if sess.conversation_lines >= 4:
+                self.pending.append({"type": "conversation_ended", "data": {}, "_rx": now})
+            sess.conversation_lines = 0
         if self.pending:
             top = max(priority(e) for e in self.pending)
             newest = max(e["_rx"] for e in self.pending)
             oldest = min(e["_rx"] for e in self.pending)
+            # don't talk over the characters: hold anything short of urgent while someone's speaking
+            if top < MUST_SAY and now - sess.last_dialogue_at < 3.5 and now - oldest < 25:
+                return None
             settle = 0.7 if top >= MUST_SAY else 1.8
             if now - newest < settle and now - oldest < 6:
                 return None
@@ -1185,22 +1290,26 @@ class Heckler:
 SCRIPT = [
     (1, "game_launch", {"modVersion": "sim", "muted": False}, {}),
     (2, "session_start", {"reloadAfterDeath": False}, {"health": 100, "money": 8200, "level": 12, "objective": "Meet Rogue at the Afterlife", "hour": 22}),
-    (3, "vehicle_enter", {"vehicle": "Quadra Type-66 Javelina"}, {"inVehicle": True, "vehicle": "Quadra Type-66 Javelina", "kmh": 0}),
-    (4, "speed_demon", {"kmh": 196, "vehicle": "Quadra Type-66 Javelina"}, {"kmh": 196}),
-    (1, "kill", {"victim": "civilian", "how": "killed", "inVehicle": True}, {}),
+    (1, "dialogue", {"speaker": "Jackie", "text": "V, you sure about this? Rogue doesn't do second chances.", "you": False}, {}),
+    (2, "dialogue", {"speaker": "V", "text": "Relax. I'm a professional.", "you": True}, {}),
+    (2, "dialogue", {"speaker": "Jackie", "text": "Last time you said that, you drove us into a noodle stand.", "you": False}, {}),
+    (2, "dialogue", {"speaker": "V", "text": "That noodle stand came out of nowhere.", "you": True}, {}),
+    (9, "vehicle_enter", {"vehicle": "Quadra Type-66 Javelina"}, {"inVehicle": True, "vehicle": "Quadra Type-66 Javelina", "kmh": 0}),
+    (4, "speed_record", {"kmh": 214, "previous": 188, "vehicle": "Quadra Type-66 Javelina"}, {"kmh": 196}),
+    (1, "kill", {"victim": "civilian", "how": "killed", "inVehicle": True, "name": "Pedestrian"}, {}),
     (1, "wanted_up", {"stars": 2}, {"wanted": 2}),
     (2, "crash", {"fromKmh": 171, "vehicle": "Quadra Type-66 Javelina"}, {"kmh": 0, "health": 62}),
     (6, "crash", {"fromKmh": 88, "vehicle": "Quadra Type-66 Javelina"}, {"kmh": 0, "health": 51}),
-    (4, "vehicle_exit", {"vehicle": "Quadra Type-66 Javelina", "seconds": 64, "topKmh": 196}, {"inVehicle": False, "kmh": None}),
+    (4, "vehicle_exit", {"vehicle": "Quadra Type-66 Javelina", "seconds": 64, "topKmh": 214}, {"inVehicle": False, "kmh": None}),
     (3, "combat_start", {}, {"inCombat": True}),
-    (2, "kill", {"victim": "enemy", "how": "killed"}, {}),
+    (3, "fight_with", {"count": 4, "names": ["Maelstrom Ganger", "Royce"], "factions": {"Maelstrom": 4}, "bosses": ["Royce"]}, {}),
+    (2, "kill", {"victim": "enemy", "how": "killed", "name": "Maelstrom Ganger", "faction": "Maelstrom"}, {}),
     (1, "heavy_damage", {"lost": 44, "cause": "combat"}, {"health": 7}),
     (0.5, "low_health", {}, {"health": 7}),
-    (1, "death", {"inCombat": True, "combatSeconds": 9, "killsThisFight": 1}, {"health": 0}),
+    (1, "death", {"inCombat": True, "combatSeconds": 9, "killsThisFight": 1, "killedBy": {"name": "Royce", "faction": "Maelstrom", "rank": "Boss"}}, {"health": 0}),
     (6, "session_start", {"reloadAfterDeath": True}, {"health": 100, "inCombat": False, "wanted": 0}),
-    (4, "big_spend", {"amount": 27500, "balance": 1200}, {"money": 1200}),
+    (4, "shopping", {"at": "vendor", "vendor": "Wilson", "bought": [{"item": "Rifle Ammo", "count": 300}, {"item": "Pink Flamingo Lawn Ornament", "count": 1}], "sold": [{"item": "Pistol", "count": 7}], "spent": 27500, "earned": 1400}, {"money": 1200}),
     (6, "fall_damage", {"lost": 52, "cause": "fall", "dropMeters": 14.5}, {"health": 48}),
-    (6, "idle", {"minutes": 4.0}, {}),
     (6, "roast_request", {}, {}),
 ]
 

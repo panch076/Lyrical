@@ -13,7 +13,7 @@
   renames something, that one detector goes quiet instead of breaking the mod.
 ]]
 
-local Heckler = { version = "1.4.0" }
+local Heckler = { version = "1.5.0" }
 
 local EVENTS_FILE   = "events.jsonl"
 local INBOX_FILE    = "inbox.txt"
@@ -44,6 +44,7 @@ local settings = {
   bubbleY      = 0.11,    -- fraction of screen height
   fontScale    = 1.25,
   bubbleWidth  = 0.40,    -- fraction of screen width
+  topSpeedRecord = 0,     -- km/h, your fastest ever (kept between sessions)
 }
 
 -- Runtime state --------------------------------------------------------------
@@ -68,6 +69,11 @@ local lastCrashAt = -999
 local idle = { anchor = nil, since = 0, flagged = false }
 local moneyBaseline = nil
 local seenKills = {}
+local recentFoes = {}   -- { key = { info, at } } opponents seen in the last few seconds
+local lastAttacker = nil -- { info, at }
+local shop = nil        -- open vendor/ripperdoc menu: { kind, before, money, vendor }
+local seenDialogue = {} -- recently reported subtitle lines (to report each once)
+local seenDialogueOrder = {}
 
 local quipQueue = {}
 local current = nil     -- { text, shownAt, duration }
@@ -243,6 +249,7 @@ local function readObjective()
 end
 
 -- Detectors ------------------------------------------------------------------
+local flushSpeedRecord -- defined below
 local function pushHist(hist, item, keepSeconds)
   hist[#hist + 1] = item
   while #hist > 0 and item[1] - hist[1][1] > keepSeconds do table.remove(hist, 1) end
@@ -262,6 +269,83 @@ local function onSessionEnd()
   session.active = false
 end
 
+-- Who is who ------------------------------------------------------------------
+local function npcKey(npc)
+  return try(function() return tostring(npc:GetEntityID().hash) end) or tostring(npc)
+end
+
+local function isPlayer(obj)
+  return obj ~= nil and try(function() return obj:IsPlayer() end) == true
+end
+
+local function npcInfo(npc)
+  if npc == nil then return nil end
+  local info = {}
+  info.name = try(function()
+    local n = npc:GetDisplayName()
+    if n ~= nil and tostring(n) ~= "" then return tostring(n) end
+  end)
+  info.faction = try(function()
+    local txt = Game.GetLocalizedText(npc:GetRecord():Affiliation():LocalizedName())
+    if txt ~= nil and txt ~= "" then return txt end
+  end) or try(function()
+    return (TDBID.ToStringDEBUG(npc:GetRecord():Affiliation():GetID()):gsub("^Factions%.", ""))
+  end)
+  info.rank = try(function()
+    return EnumValueToString("gamedataNPCRarity", EnumInt(npc:GetPuppetRarity():Type()))
+  end)
+  if try(function() return npc:IsCharacterCivilian() end) then info.civilian = true end
+  if try(function() return npc:IsCharacterPolice() end) then info.police = true end
+  return info
+end
+
+local function noteFoe(npc)
+  if npc == nil or isPlayer(npc) then return end
+  local key = npcKey(npc)
+  local entry = recentFoes[key]
+  if entry then entry.at = now() return end
+  recentFoes[key] = { info = npcInfo(npc) or {}, at = now() }
+  if combat then
+    if combat.foes[key] == nil then
+      combat.foes[key] = recentFoes[key].info
+      combat.foeCount = combat.foeCount + 1
+      if combat.firstFoeAt == nil then combat.firstFoeAt = now() end
+    end
+  end
+end
+
+local function foeSummary(foes)
+  local names, factions, bosses, seen, n = {}, {}, {}, {}, 0
+  for _, info in pairs(foes) do
+    n = n + 1
+    local name = info.name
+    if name and not seen[name] and #names < 6 then seen[name] = true; names[#names + 1] = name end
+    if info.faction then factions[info.faction] = (factions[info.faction] or 0) + 1 end
+    if info.rank and tostring(info.rank):find("Boss") and name then bosses[#bosses + 1] = name end
+  end
+  return { count = n, names = names, factions = factions, bosses = bosses }
+end
+
+local function hookFights()
+  local function onPlayerHit(evt)
+    local attacker = try(function() return evt.attackData:GetInstigator() end)
+    if attacker == nil or isPlayer(attacker) then return end
+    noteFoe(attacker)
+    local entry = recentFoes[npcKey(attacker)]
+    lastAttacker = { info = entry and entry.info or npcInfo(attacker), at = now() }
+  end
+  local function onNpcHit(npc, evt)
+    local by = try(function() return evt.attackData:GetInstigator() end)
+    if isPlayer(by) then noteFoe(npc) end
+  end
+  pcall(function() Observe("PlayerPuppet", "OnHit", function(self, evt) onPlayerHit(evt) end) end)
+  for _, cls in ipairs({ "NPCPuppet", "ScriptedPuppet" }) do
+    pcall(function()
+      Observe(cls, "OnHit", function(self, evt) if not isPlayer(self) then onNpcHit(self, evt) end end)
+    end)
+  end
+end
+
 local function detectHealth(st, prev)
   local h = st.health
   if h == nil then return end
@@ -272,11 +356,14 @@ local function detectHealth(st, prev)
   if isDead and not dead then
     dead = true
     session.lastDeathAt = t
+    local killer = (lastAttacker and t - lastAttacker.at < 10) and lastAttacker.info or nil
     emit("death", {
       inCombat = prev.inCombat or st.inCombat,
       inVehicle = prev.inVehicle or st.inVehicle,
       combatSeconds = combat and round(t - combat.start, 0) or nil,
       killsThisFight = combat and combat.kills or nil,
+      killedBy = killer,
+      fightingAgainst = combat and combat.foeCount > 0 and foeSummary(combat.foes) or nil,
     })
     combat = nil
     return
@@ -310,27 +397,56 @@ local function detectHealth(st, prev)
 end
 
 local function detectCombat(st, prev)
+  local t = now()
   if st.inCombat and not prev.inCombat and not dead then
-    combat = { start = now(), startHealth = st.health or 100, minHealth = st.health or 100, kills = 0 }
+    combat = { start = t, startHealth = st.health or 100, minHealth = st.health or 100, kills = 0,
+               foes = {}, foeCount = 0, announced = false }
+    for key, entry in pairs(recentFoes) do -- shots fired just before the combat flag flipped
+      if t - entry.at < 10 then
+        combat.foes[key] = entry.info
+        combat.foeCount = combat.foeCount + 1
+        combat.firstFoeAt = combat.firstFoeAt or t
+      end
+    end
     emit("combat_start", {})
   elseif not st.inCombat and prev.inCombat and combat then
     emit("combat_end", {
-      seconds = round(now() - combat.start, 0),
+      seconds = round(t - combat.start, 0),
       kills = combat.kills,
       lowestHealth = round(combat.minHealth, 0),
       startHealth = round(combat.startHealth, 0),
+      against = combat.foeCount > 0 and foeSummary(combat.foes) or nil,
     })
     combat = nil
   end
+  -- say who the fight is with once a few of them have shown themselves
+  if combat and not combat.announced and combat.firstFoeAt and t - combat.firstFoeAt >= 2.5 then
+    combat.announced = true
+    emit("fight_with", foeSummary(combat.foes))
+  end
+  for key, entry in pairs(recentFoes) do
+    if t - entry.at > 30 then recentFoes[key] = nil end
+  end
+end
+
+-- A new personal best is reported once you stop accelerating, not every km/h on the way up.
+flushSpeedRecord = function()
+  if not (driving and driving.recordPeak) then return end
+  local peak, previous = driving.recordPeak, settings.topSpeedRecord
+  driving.recordPeak = nil
+  settings.topSpeedRecord = peak
+  saveSettings()
+  emit("speed_record", { kmh = round(peak, 0), previous = round(previous, 0), vehicle = driving.vehicle })
 end
 
 local function detectVehicle(st, prev)
   local t = now()
   if st.inVehicle and not prev.inVehicle then
-    driving = { start = t, vehicle = st.vehicle, topSpeed = 0, demon = false }
+    driving = { start = t, vehicle = st.vehicle, topSpeed = 0, demon = false, recordPeak = nil }
     speedHist = {}
     emit("vehicle_enter", { vehicle = st.vehicle })
   elseif not st.inVehicle and prev.inVehicle and driving then
+    flushSpeedRecord()
     emit("vehicle_exit", {
       vehicle = driving.vehicle,
       seconds = round(t - driving.start, 0),
@@ -343,6 +459,12 @@ local function detectVehicle(st, prev)
   local v = st.speed or 0
   if v > driving.topSpeed then driving.topSpeed = v end
   pushHist(speedHist, { t, v }, 2)
+
+  local kmh = v * 3.6
+  if kmh >= 80 and kmh > settings.topSpeedRecord + 3 then
+    driving.recordPeak = math.max(driving.recordPeak or 0, kmh)
+  end
+  if driving.recordPeak and kmh < driving.recordPeak * 0.92 then flushSpeedRecord() end
 
   if v >= SPEED_DEMON_MS and not driving.demon then
     driving.demon = true
@@ -363,6 +485,7 @@ end
 
 local function detectMoney(st)
   if st.money == nil then return end
+  if shop then moneyBaseline = nil return end -- the shopping event reports it instead
   if moneyBaseline == nil then moneyBaseline = st.money return end
   if moneyAcc < 3 then return end
   moneyAcc = 0
@@ -420,7 +543,7 @@ end
 
 -- Kill tracking (event hooks) -------------------------------------------------
 local function onNpcDown(npc, how)
-  if not session.active then return end
+  if not session.active or isPlayer(npc) then return end
   local key = try(function() return tostring(npc:GetEntityID().hash) end) or tostring(npc)
   if seenKills[key] then return end
   seenKills[key] = true
@@ -431,21 +554,101 @@ local function onNpcDown(npc, how)
   if byPlayer == false then return end
   if byPlayer == nil and not (s.inCombat or s.inVehicle) then return end
 
+  local info = (recentFoes[key] and recentFoes[key].info) or npcInfo(npc) or {}
   local victim = "enemy"
-  if try(function() return npc:IsCharacterCivilian() end) then victim = "civilian"
-  elseif try(function() return npc:IsCharacterPolice() end) then victim = "police" end
+  if info.civilian then victim = "civilian" elseif info.police then victim = "police" end
 
   if combat then combat.kills = combat.kills + 1 end
-  emit("kill", { victim = victim, how = how, inVehicle = s.inVehicle, vehicle = s.vehicle })
+  emit("kill", { victim = victim, how = how, inVehicle = s.inVehicle, vehicle = s.vehicle,
+                 name = info.name, faction = info.faction, rank = info.rank })
 end
 
 local function hookKills()
-  pcall(function()
-    Observe("NPCPuppet", "OnDeath", function(self) onNpcDown(self, "killed") end)
-  end)
-  pcall(function()
-    Observe("NPCPuppet", "OnDefeated", function(self) onNpcDown(self, "defeated") end)
-  end)
+  for _, cls in ipairs({ "NPCPuppet", "ScriptedPuppet" }) do -- same NPC is only counted once
+    pcall(function() Observe(cls, "OnDeath", function(self) onNpcDown(self, "killed") end) end)
+    pcall(function() Observe(cls, "OnDefeated", function(self) onNpcDown(self, "defeated") end) end)
+  end
+end
+
+-- Shopping ---------------------------------------------------------------------
+-- Snapshot the inventory when a vendor/ripperdoc menu opens, diff it when it closes.
+local function inventory()
+  local player = getPlayer()
+  if player == nil then return nil end
+  local ok, items = Game.GetTransactionSystem():GetItemList(player)
+  if type(items) ~= "table" then items = type(ok) == "table" and ok or nil end
+  if items == nil then return nil end
+  local snap = {}
+  for _, item in ipairs(items) do
+    pcall(function()
+      local tdb = ItemID.GetTDBID(item:GetID())
+      local key = TDBID.ToStringDEBUG(tdb)
+      if key and not key:lower():find("money") then
+        local e = snap[key] or { qty = 0, tdb = tdb }
+        e.qty = e.qty + (item:GetQuantity() or 1)
+        snap[key] = e
+      end
+    end)
+  end
+  return snap
+end
+
+local function itemName(key, tdb)
+  local n = try(function() return Game.GetLocalizedTextByKey(TweakDB:GetRecord(tdb):DisplayName()) end)
+  if n ~= nil and n ~= "" then return n end
+  return (key:gsub("^Items%.", ""):gsub("_", " "))
+end
+
+local function currentMoney()
+  local player = getPlayer()
+  return player and try(function() return Game.GetTransactionSystem():GetItemQuantity(player, MarketSystem.Money()) end)
+end
+
+local function vendorName(controller)
+  for _, field in ipairs({ "VendorDataManager", "m_VendorDataManager", "vendorDataManager" }) do
+    local n = try(function() return controller[field]:GetVendorName() end)
+    if n ~= nil and tostring(n) ~= "" then return tostring(n) end
+  end
+  return nil
+end
+
+local function openShop(kind, controller)
+  if shop then return end
+  shop = { kind = kind, before = inventory(), money = currentMoney(), vendor = controller and vendorName(controller) }
+end
+
+local function closeShop()
+  if not shop then return end
+  local was = shop
+  shop = nil
+  local after = inventory()
+  if not (was.before and after) then return end
+  local bought, sold = {}, {}
+  for key, e in pairs(after) do
+    local before = was.before[key] and was.before[key].qty or 0
+    if e.qty > before then bought[#bought + 1] = { item = itemName(key, e.tdb), count = e.qty - before } end
+  end
+  for key, e in pairs(was.before) do
+    local now_ = after[key] and after[key].qty or 0
+    if now_ < e.qty then sold[#sold + 1] = { item = itemName(key, e.tdb), count = e.qty - now_ } end
+  end
+  table.sort(bought, function(a, b) return a.item < b.item end)
+  table.sort(sold, function(a, b) return a.item < b.item end)
+  while #bought > 8 do table.remove(bought) end
+  while #sold > 8 do table.remove(sold) end
+  local money = currentMoney()
+  moneyBaseline = money
+  if #bought == 0 and #sold == 0 then return end
+  local delta = (money and was.money) and (money - was.money) or nil
+  emit("shopping", { at = was.kind, vendor = was.vendor, bought = bought, sold = sold,
+                     spent = delta and delta < 0 and -delta or 0, earned = delta and delta > 0 and delta or 0 })
+end
+
+local function hookShops()
+  for cls, kind in pairs({ FullscreenVendorGameController = "vendor", RipperDocGameController = "ripperdoc" }) do
+    pcall(function() Observe(cls, "OnInitialize", function(self) openShop(kind, self) end) end)
+    pcall(function() Observe(cls, "OnUninitialize", function() closeShop() end) end)
+  end
 end
 
 local function hookSessions()
@@ -518,6 +721,33 @@ local function subtitleHide(id)
     Game.GetBlackboardSystem():Get(defs.UIGameData)
       :SetVariant(defs.UIGameData.HideDialogLine, ToVariant({ id }, "array:CRUID"), true)
   end)
+end
+
+-- What characters say --------------------------------------------------------------
+-- Every spoken line goes through the same subtitle channel; read it and report each line once.
+local function pollDialogue()
+  if not session.active then return end
+  local defs = GetAllBlackboardDefs()
+  local lines = FromVariant(Game.GetBlackboardSystem():Get(defs.UIGameData):GetVariant(defs.UIGameData.ShowDialogLine))
+  if type(lines) ~= "table" then return end
+  for _, line in ipairs(lines) do
+    local text = try(function() return line.text end)
+    local who = try(function() return line.speakerName end)
+    if text ~= nil and text ~= "" and who ~= SPEAKER then
+      local speaker = try(function() return line.speaker end)
+      local you = isPlayer(speaker)
+      if who == nil or who == "" then
+        who = you and "V" or try(function() return tostring(speaker:GetDisplayName()) end) or "someone"
+      end
+      local key = who .. "|" .. text
+      if not seenDialogue[key] then
+        seenDialogue[key] = true
+        seenDialogueOrder[#seenDialogueOrder + 1] = key
+        if #seenDialogueOrder > 40 then seenDialogue[table.remove(seenDialogueOrder, 1)] = nil end
+        emit("dialogue", { speaker = who, text = text, you = you })
+      end
+    end
+  end
 end
 
 local function wantsSubtitles() return settings.display == "subtitles" or settings.display == "both" end
@@ -678,6 +908,9 @@ local function drawSettings()
     v, changed = ImGui.SliderFloat("Text size", settings.fontScale, 0.8, 2.5, "%.2f")
     if changed then settings.fontScale = v; saveSettings() end
 
+    ImGui.Text(string.format("Top speed record: %d km/h", round(settings.topSpeedRecord, 0)))
+    ImGui.SameLine()
+    if ImGui.Button("Reset record") then settings.topSpeedRecord = 0; saveSettings() end
     ImGui.Separator()
     if ImGui.Button("Roast me now") then emit("roast_request", {}) end
     ImGui.SameLine()
@@ -695,6 +928,8 @@ registerForEvent("onInit", function()
   local f = io.open(EVENTS_FILE, "w") -- fresh log every game launch
   if f then f:close() end
   hookKills()
+  hookFights()
+  hookShops()
   hookSessions()
   emit("game_launch", { modVersion = Heckler.version, muted = settings.muted, voice = settings.voice })
   print("[HECKLR] online. Try not to embarrass yourself.")
@@ -731,6 +966,7 @@ registerForEvent("onUpdate", function(dt)
   if inboxAcc >= INBOX_INTERVAL then
     inboxAcc = 0
     pcall(readInbox)
+    pcall(pollDialogue)
   end
 
   advanceQuips()
