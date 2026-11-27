@@ -1,0 +1,234 @@
+"""Runs mod/heckler/init.lua inside a fake Cyber Engine Tweaks environment.
+
+    pip install lupa
+    python tests/test_mod.py
+
+The fake game is driven from Lua tables (health, speed, position...) and the test checks
+which events the mod writes to events.jsonl, and that quips in inbox.txt reach the bubble.
+"""
+
+import json
+import os
+import shutil
+import sys
+import tempfile
+from pathlib import Path
+
+try:
+    from lupa import luajit21 as lupa  # CET runs LuaJIT
+except ImportError:
+    import lupa
+
+MOD = Path(__file__).resolve().parents[1] / "mod" / "heckler" / "init.lua"
+
+FAKE_CET = r"""
+W = { health = 100, dead = false, money = 5000, level = 10, combat = 0, wanted = 0,
+      vehicle = nil, speed = 0, x = 0, y = 0, z = 0, hour = 21, paused = false,
+      objective = "Meet Rogue", playerExists = true }
+handlers, observers, hotkeys, drawn = {}, {}, {}, {}
+
+function registerForEvent(name, fn) handlers[name] = fn end
+function registerHotkey(id, label, fn) hotkeys[id] = fn end
+function Observe(cls, method, fn) observers[cls .. "::" .. method] = fn end
+function IsDefined(x) return x ~= nil end
+function GetDisplayResolution() return 2560, 1440 end
+function ToVariant(x) return x end
+
+gamedataStatPoolType = { Health = "Health" }
+gamedataStatType = { Level = "Level" }
+MarketSystem = { Money = function() return "money" end }
+SimpleScreenMessage = { new = function() return {} end }
+
+local bbDefs = { PlayerStateMachine = { Combat = "Combat" },
+                 UI_WantedBar = { CurrentWantedLevel = "Wanted" },
+                 UI_Notifications = { OnscreenMessage = "Msg" } }
+function GetAllBlackboardDefs() return bbDefs end
+
+local player = {}
+function player:GetEntityID() return { hash = 1 } end
+function player:IsDead() return W.dead end
+function player:GetWorldPosition() return { x = W.x, y = W.y, z = W.z } end
+
+local veh = {}
+function veh:GetCurrentSpeed() return W.speed end
+function veh:GetDisplayName() return W.vehicle end
+
+function makeNpc(hash)
+  local npc = {}
+  function npc:GetEntityID() return { hash = hash } end
+  return npc
+end
+
+nativeMessages = {}
+Game = {
+  GetPlayer = function() if W.playerExists then return player end return nil end,
+  GetStatPoolsSystem = function() return { GetStatPoolValue = function(_, id, t, perc) return W.health end } end,
+  GetTransactionSystem = function() return { GetItemQuantity = function() return W.money end } end,
+  GetStatsSystem = function() return { GetStatValue = function() return W.level end } end,
+  GetBlackboardSystem = function() return {
+    GetLocalInstanced = function() return { GetInt = function() return W.combat end } end,
+    Get = function(_, def)
+      return { GetInt = function() return W.wanted end,
+               SetVariant = function(_, k, v) table.insert(nativeMessages, v.message) end }
+    end } end,
+  GetMountedVehicle = function() if W.vehicle then return veh end return nil end,
+  GetTimeSystem = function() return { GetGameTime = function() return { Hours = function() return W.hour end } end } end,
+  GetSystemRequestsHandler = function() return { IsGamePaused = function() return W.paused end } end,
+  GetJournalManager = function() return { GetTrackedEntry = function()
+      return { GetDescription = function() return W.objective end } end } end,
+  GetLocalizedText = function(x) return x end,
+}
+
+-- ImGui: record what the bubble draws
+local function noop() end
+ImGuiCond = { Always = 1 }
+ImGuiStyleVar = { WindowRounding = 1, WindowBorderSize = 2, WindowPadding = 3 }
+ImGuiCol = { WindowBg = 1, Border = 2, Text = 3 }
+ImGuiWindowFlags = setmetatable({}, { __index = function() return 1 end })
+ImGui = setmetatable({
+  Begin = function(name) return true end,
+  TextWrapped = function(t) table.insert(drawn, t) end,
+  Checkbox = function(_, v) return v, false end,
+  SliderFloat = function(_, v) return v, false end,
+  Button = function() return false end,
+}, { __index = function() return noop end })
+"""
+
+
+class Game:
+    def __init__(self, workdir: Path):
+        self.dir = workdir
+        os.chdir(workdir)  # CET opens files relative to the mod folder
+        self.lua = lupa.LuaRuntime(unpack_returned_tuples=True)
+        self.lua.execute(FAKE_CET)
+        self.mod = self.lua.execute(MOD.read_text(encoding="utf-8"))
+        self.W = self.lua.globals().W
+        self.h = self.lua.globals().handlers
+        self.h.onInit()
+        self.read = 0
+
+    def run(self, seconds: float, dt: float = 0.05, **world):
+        for k, v in world.items():
+            self.W[k] = v
+        t = 0.0
+        while t < seconds:
+            self.h.onUpdate(dt)
+            self.h.onDraw()
+            t += dt
+
+    def events(self):
+        lines = (self.dir / "events.jsonl").read_text(encoding="utf-8").splitlines()
+        new = [json.loads(l) for l in lines[self.read:]]
+        self.read = len(lines)
+        return new
+
+    def kinds(self):
+        return [e["type"] for e in self.events()]
+
+
+def check(cond, msg):
+    print(("  ok   " if cond else "  FAIL ") + msg)
+    if not cond:
+        check.failed = True
+
+
+check.failed = False
+
+
+def main():
+    tmp = Path(tempfile.mkdtemp(prefix="heckler-modtest-"))
+    try:
+        (tmp / "inbox.txt").write_text("#alive 1\n100\tstale line from last time\n", encoding="utf-8")
+        g = Game(tmp)
+        lua_g = g.lua.globals()
+
+        print("load")
+        g.run(1.0)
+        k = g.kinds()
+        check(k[:2] == ["game_launch", "session_start"], f"launch + session start: {k}")
+
+        print("driving")
+        g.run(1.0, vehicle="Quadra Type-66", speed=0)
+        g.run(1.0, speed=55)
+        g.run(0.3, speed=1)
+        evs = g.events()
+        kinds = [e["type"] for e in evs]
+        check("vehicle_enter" in kinds, "vehicle_enter")
+        check("speed_demon" in kinds, "speed_demon at 198 km/h")
+        crash = [e for e in evs if e["type"] == "crash"]
+        check(len(crash) == 1 and crash[0]["data"]["fromKmh"] == 198, f"crash from 198 km/h: {crash}")
+        g.run(1.0, vehicle=None, speed=0)
+        check("vehicle_exit" in g.kinds(), "vehicle_exit")
+
+        print("combat, kill, death")
+        g.run(0.5, combat=1)
+        lua_g.observers["NPCPuppet::OnDeath"](lua_g.makeNpc(77))
+        lua_g.observers["NPCPuppet::OnDeath"](lua_g.makeNpc(77))  # same NPC twice
+        g.run(0.3, health=90)
+        g.run(0.3, health=40)
+        g.run(0.3, health=15)
+        g.run(0.5, health=0, dead=True)
+        evs = g.events()
+        kinds = [e["type"] for e in evs]
+        check(kinds.count("kill") == 1, f"one kill counted despite duplicate hook: {kinds}")
+        check("heavy_damage" in kinds, "heavy_damage")
+        check("low_health" in kinds, "low_health")
+        death = [e for e in evs if e["type"] == "death"]
+        check(len(death) == 1 and death[0]["data"]["inCombat"], f"death in combat: {death}")
+        g.run(1.0)
+        check("death" not in g.kinds(), "death reported once")
+
+        print("reload after death")
+        lua_g.observers["QuestTrackerGameController::OnUninitialize"]()
+        g.run(0.5, playerExists=False)
+        lua_g.observers["QuestTrackerGameController::OnInitialize"]()
+        g.run(1.0, playerExists=True, health=100, dead=False, combat=0)
+        evs = g.events()
+        ss = [e for e in evs if e["type"] == "session_start"]
+        check(len(ss) == 1 and ss[0]["data"]["reloadAfterDeath"] is True, f"session_start reloadAfterDeath: {ss}")
+
+        print("fall, money, heat, level, objective")
+        g.run(0.3, z=20)
+        g.run(0.3, z=3, health=45)
+        g.run(4.0, money=500)
+        g.run(0.5, wanted=2, level=11)
+        g.run(6.0, objective="Steal the Relic")
+        kinds = g.kinds()
+        for kind in ("fall_damage", "big_spend", "wanted_up", "level_up", "objective"):
+            check(kind in kinds, kind)
+
+        print("idle")
+        g.run(245, dt=0.25)
+        kinds = g.kinds()
+        check("idle" in kinds, "idle after 4 minutes")
+        check("tick" in kinds, "periodic tick")
+        g.run(1.0, x=10)
+        check("back_from_idle" in g.kinds(), "back_from_idle")
+
+        print("hotkeys")
+        lua_g.hotkeys["heckler_roast"]()
+        lua_g.hotkeys["heckler_mute"]()
+        lua_g.hotkeys["heckler_mute"]()
+        check(g.kinds() == ["roast_request", "muted", "unmuted"], "roast/mute/unmute")
+
+        print("inbox -> bubble")
+        (tmp / "inbox.txt").write_text("#alive 2\n100\tstale line from last time\n200\tNice parking.\n", encoding="utf-8")
+        g.run(1.0)
+        drawn = list(lua_g.drawn.values())
+        print("    drawn:", drawn)
+        check("Nice parking." in drawn, "new quip drawn")
+        check("stale line from last time" not in drawn, "stale quip skipped")
+
+        lines = (tmp / "events.jsonl").read_text(encoding="utf-8").splitlines()
+        check(all(json.loads(l) for l in lines), f"all {len(lines)} event lines are valid JSON")
+        check((tmp / "settings.txt").exists(), "settings saved")
+    finally:
+        os.chdir("/")
+        shutil.rmtree(tmp, ignore_errors=True)
+
+    print("\nFAILED" if check.failed else "\nall mod checks passed")
+    return 1 if check.failed else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

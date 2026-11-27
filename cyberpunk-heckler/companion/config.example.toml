@@ -1,0 +1,67 @@
+# HECKLR companion settings. Copy this file to config.toml and edit it.
+
+# Where Cyberpunk 2077 is installed. The mod folder is found from here.
+game_dir = 'C:\Program Files (x86)\Steam\steamapps\common\Cyberpunk 2077'
+# Or point straight at the mod folder instead (leave empty to use game_dir):
+mod_dir = ''
+
+# ---------------------------------------------------------------------------
+# How to reach Claude
+#
+#   "claude-code" (default): runs the Claude Code CLI in headless mode, so it uses
+#                  the Claude subscription (Pro/Max) you're logged into Claude Code
+#                  with. Each quip is one request against your plan's usage limits.
+#   "api":         uses the Anthropic API with ANTHROPIC_API_KEY. Billed per token,
+#                  separately from a claude.ai subscription.
+backend = "claude-code"
+
+# Model. For claude-code use an alias: "opus", "sonnet" or "haiku".
+# For api use a full ID: "claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5".
+# Opus writes the sharpest lines; Haiku answers fastest and uses the least of your plan.
+model = "opus"
+
+# Effort: "low" keeps replies quick, which matters when you're mid-fight.
+effort = "low"
+
+# Path to the claude executable, if it isn't on PATH.
+claude_path = ''
+
+# ---------------------------------------------------------------------------
+# Personality
+
+# 1 = gentle ribbing ... 3 = snarky ... 5 = merciless (still no slurs or real-world insults).
+savagery = 3
+
+# Allow swearing? (Cyberpunk-appropriate, never aimed at real-world groups.)
+profanity = true
+
+# How often it talks. 1 = only for big moments ... 5 = won't shut up.
+chattiness = 3
+
+# When nothing big happens, comment on the general situation every N minutes (0 = never).
+ambient_minutes = 6
+
+# Most words per line.
+max_words = 22
+
+# Edit persona.md to change who HECKLR is.
+
+# ---------------------------------------------------------------------------
+# Watching the screen (optional)
+#
+# Attaches a downscaled screenshot to the most important moments so Claude can see
+# what actually happened. Needs:  pip install mss pillow
+# Screenshots cost more of your plan's usage and add a second or so per quip.
+screenshots = false
+screenshot_monitor = 1          # 1 = primary monitor
+screenshot_max_width = 1280
+screenshot_events = ["death", "crash", "fall_damage", "roast_request", "idle", "ambient"]
+
+# ---------------------------------------------------------------------------
+# Voice (optional)
+#
+# Reads each quip aloud. Windows uses the built-in speech engine, macOS uses `say`,
+# Linux uses espeak or spd-say if installed.
+voice = false
+voice_name = ''     # Windows example: 'Microsoft David Desktop'. Empty = system default.
+voice_rate = 1      # Windows: -10..10. macOS: words per minute if > 50.

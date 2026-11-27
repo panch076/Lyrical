@@ -1,0 +1,5 @@
+# Nothing is required for the default setup (Claude Code backend, no screenshots).
+# Optional:
+mss>=9          # screenshots = true
+pillow>=10      # screenshots = true
+anthropic>=1.0  # backend = "api"

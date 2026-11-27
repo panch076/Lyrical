@@ -1,0 +1,796 @@
+#!/usr/bin/env python3
+"""HECKLR companion: reads what the Cyberpunk 2077 mod sees, asks Claude for a quip,
+and hands it back to the mod to show on screen.
+
+    python heckler.py --install      copy the mod into the game folder
+    python heckler.py                run (start it before or after the game)
+    python heckler.py --simulate     fake a play session, no game needed
+    python heckler.py --simulate --backend echo   ...and don't call Claude either
+"""
+
+from __future__ import annotations
+
+import argparse
+import base64
+import io
+import json
+import os
+import random
+import shutil
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import tomllib
+from collections import deque
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+ROOT = HERE.parent
+MOD_SOURCE = ROOT / "mod" / "heckler"
+STATE_DIR = HERE / ".heckler"
+MOD_SUBPATH = Path("bin/x64/plugins/cyber_engine_tweaks/mods/heckler")
+
+DEFAULTS = {
+    "game_dir": r"C:\Program Files (x86)\Steam\steamapps\common\Cyberpunk 2077",
+    "mod_dir": "",
+    "backend": "claude-code",
+    "model": "opus",
+    "effort": "low",
+    "claude_path": "",
+    "savagery": 3,
+    "profanity": True,
+    "chattiness": 3,
+    "ambient_minutes": 6,
+    "max_words": 22,
+    "screenshots": False,
+    "screenshot_monitor": 1,
+    "screenshot_max_width": 1280,
+    "screenshot_events": ["death", "crash", "fall_damage", "roast_request", "idle", "ambient"],
+    "voice": False,
+    "voice_name": "",
+    "voice_rate": 1,
+}
+
+# chattiness -> (seconds between ordinary quips, minimum priority for an ordinary quip)
+CHATTINESS = {1: (90, 70), 2: (55, 55), 3: (35, 40), 4: (20, 30), 5: (10, 20)}
+MUST_SAY = 90          # priority at or above this always gets a line ...
+HARD_GAP = 5           # ... as long as the last line was at least this many seconds ago
+MUST_SAY_MAX_AGE = 25  # give up on a must-say event if it waited this long
+BIG = 70               # big moments (civilian kill, fast crash, bad fall) get a shorter cooldown ...
+BIG_MAX_AGE = 20       # ... and wait this long for it instead of being dropped
+
+SAVAGERY = {
+    1: "Savagery 1/5: affectionate teasing. Think supportive friend who can't resist a joke.",
+    2: "Savagery 2/5: light sarcasm with a warm undertone.",
+    3: "Savagery 3/5: properly snarky. Sharp, dry, a little mean, always funny.",
+    4: "Savagery 4/5: brutal. You have no patience for their incompetence and you say so.",
+    5: "Savagery 5/5: merciless roast-battle energy. Every failure is a gift and you savor it.",
+}
+
+
+# --------------------------------------------------------------------------- output
+
+def _enable_ansi() -> None:
+    if os.name == "nt":
+        os.system("")  # turns on VT escape processing in Windows consoles
+
+
+DIM, YEL, RED, CYN, RST = "\033[2m", "\033[93m", "\033[91m", "\033[96m", "\033[0m"
+
+
+def log(msg: str, color: str = "") -> None:
+    stamp = time.strftime("%H:%M:%S")
+    print(f"{DIM}{stamp}{RST} {color}{msg}{RST}" if color else f"{DIM}{stamp}{RST} {msg}", flush=True)
+
+
+# --------------------------------------------------------------------------- config
+
+def load_config(path: Path | None) -> dict:
+    cfg = dict(DEFAULTS)
+    candidates = [path] if path else [HERE / "config.toml"]
+    for p in candidates:
+        if p and p.exists():
+            with open(p, "rb") as f:
+                cfg.update(tomllib.load(f))
+            cfg["_path"] = str(p)
+            break
+    cfg["savagery"] = max(1, min(5, int(cfg["savagery"])))
+    cfg["chattiness"] = max(1, min(5, int(cfg["chattiness"])))
+    return cfg
+
+
+def resolve_mod_dir(cfg: dict) -> Path:
+    if cfg.get("mod_dir"):
+        return Path(cfg["mod_dir"]).expanduser()
+    return Path(cfg["game_dir"]).expanduser() / MOD_SUBPATH
+
+
+def install(cfg: dict) -> int:
+    game = Path(cfg["game_dir"]).expanduser()
+    target = resolve_mod_dir(cfg)
+    if not cfg.get("mod_dir") and not (game / "bin" / "x64").exists():
+        log(f"Can't find Cyberpunk 2077 at {game}. Set game_dir in config.toml.", RED)
+        return 1
+    cet = target.parent.parent
+    if not (cet.exists() or cfg.get("mod_dir")):
+        log("Cyber Engine Tweaks doesn't look installed (no plugins/cyber_engine_tweaks folder).", RED)
+        log("Install CET first: https://www.nexusmods.com/cyberpunk2077/mods/107", RED)
+        return 1
+    target.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(MOD_SOURCE / "init.lua", target / "init.lua")
+    log(f"Installed the mod to {target}", CYN)
+    return 0
+
+
+# --------------------------------------------------------------------------- files shared with the mod
+
+class EventTail:
+    """Follows events.jsonl, which the mod appends to (and truncates on game launch)."""
+
+    def __init__(self, path: Path, from_start: bool = False):
+        self.path = path
+        self.offset = 0
+        self.buf = b""
+        if not from_start and path.exists():
+            self.offset = path.stat().st_size
+
+    def poll(self) -> list[dict]:
+        try:
+            size = self.path.stat().st_size
+        except FileNotFoundError:
+            return []
+        if size < self.offset:  # the game relaunched and started a fresh file
+            self.offset, self.buf = 0, b""
+        if size == self.offset:
+            return []
+        try:
+            with open(self.path, "rb") as f:
+                f.seek(self.offset)
+                chunk = f.read(size - self.offset)
+        except OSError:
+            return []
+        self.offset += len(chunk)
+        self.buf += chunk
+        *lines, self.buf = self.buf.split(b"\n")
+        out = []
+        for line in lines:
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                out.append(json.loads(line.decode("utf-8", "replace")))
+            except json.JSONDecodeError:
+                pass
+        return out
+
+
+class Inbox:
+    """inbox.txt: a heartbeat line plus the last few quips, rewritten atomically."""
+
+    def __init__(self, path: Path):
+        self.path = path
+        self.quips: deque[tuple[int, str]] = deque(maxlen=8)
+        self.lock = threading.Lock()
+        self.last_id = 0
+
+    def add(self, text: str) -> None:
+        with self.lock:
+            qid = max(int(time.time() * 1000), self.last_id + 1)
+            self.last_id = qid
+            self.quips.append((qid, text))
+        self.write()
+
+    def write(self) -> None:
+        with self.lock:
+            body = f"#alive {int(time.time())}\n" + "".join(f"{i}\t{t}\n" for i, t in self.quips)
+        tmp = self.path.with_suffix(".tmp")
+        for _ in range(10):  # Windows refuses the rename while the game has the file open
+            try:
+                tmp.write_text(body, encoding="utf-8")
+                os.replace(tmp, self.path)
+                return
+            except OSError:
+                time.sleep(0.05)
+
+
+# --------------------------------------------------------------------------- turning events into words
+
+def kmh(v) -> str:
+    return f"{v} km/h" if v is not None else "unknown speed"
+
+
+def describe(ev: dict, sess: "Session") -> str:
+    d, kind = ev.get("data") or {}, ev.get("type")
+    st = ev.get("state") or {}
+    c = sess.counts
+    if kind == "death":
+        bits = [f"DIED. That's death #{c['death']} this session"]
+        if d.get("inCombat"):
+            bits.append("in the middle of a fight")
+            if d.get("combatSeconds") is not None:
+                bits.append(f"{d['combatSeconds']}s into it, after {d.get('killsThisFight') or 0} kills")
+        if d.get("inVehicle"):
+            bits.append("while in a vehicle")
+        if not d.get("inCombat") and not d.get("inVehicle"):
+            bits.append("and not even in combat")
+        return ", ".join(bits) + "."
+    if kind == "session_start":
+        if d.get("reloadAfterDeath"):
+            return f"Reloaded a save after dying (reload #{c['reload']}). Back for more."
+        return "Loaded into the game."
+    if kind == "game_launch":
+        return "Launched the game."
+    if kind == "crash":
+        return f"CRASHED {d.get('vehicle') or 'a vehicle'} going {kmh(d.get('fromKmh'))} to a dead stop. Crash #{c['crash']} this session."
+    if kind == "speed_demon":
+        return f"Hit {kmh(d.get('kmh'))} in {d.get('vehicle') or 'a vehicle'} on city streets."
+    if kind == "vehicle_enter":
+        return f"Got into {d.get('vehicle') or 'a vehicle'}."
+    if kind == "vehicle_exit":
+        return f"Got out of {d.get('vehicle') or 'the vehicle'} after {d.get('seconds')}s, top speed {kmh(d.get('topKmh'))}."
+    if kind == "heavy_damage":
+        cause = {"vehicle": "while driving", "combat": "in combat", "unknown": "from who knows what"}.get(d.get("cause"), "")
+        return f"Lost {d.get('lost')}% health in about a second {cause}. Now at {st.get('health')}%."
+    if kind == "fall_damage":
+        return f"Fell about {d.get('dropMeters')} m and lost {d.get('lost')}% health. Now at {st.get('health')}%."
+    if kind == "low_health":
+        return f"Health dropped to {st.get('health')}%."
+    if kind == "combat_start":
+        return "A fight started."
+    if kind == "combat_end":
+        txt = f"Won a fight: {d.get('seconds')}s, {d.get('kills')} kills, health went as low as {d.get('lowestHealth')}%"
+        return txt + (" (a very close call)." if (d.get("lowestHealth") or 100) < 15 else ".")
+    if kind == "kill":
+        where = " by running them over" if d.get("inVehicle") else ""
+        if d.get("victim") == "civilian":
+            return f"Took out a CIVILIAN{where}. Civilian casualties this session: {c['civilian']}."
+        if d.get("victim") == "police":
+            return f"Took out a police officer{where}. Cops dropped this session: {c['police']}."
+        return f"Dropped an enemy{where} ({d.get('how')})."
+    if kind == "big_spend":
+        return f"Spent {d.get('amount'):,} eddies. {d.get('balance'):,} left."
+    if kind == "big_payday":
+        return f"Gained {d.get('amount'):,} eddies. Balance now {d.get('balance'):,}."
+    if kind == "level_up":
+        return f"Leveled up to {d.get('level')}."
+    if kind == "wanted_up":
+        return f"Police heat went up to {d.get('stars')} star(s)."
+    if kind == "wanted_cleared":
+        return f"Shook off a {d.get('from')}-star police chase."
+    if kind == "idle":
+        return (f"Hasn't moved for {d.get('minutes')} minutes (could be a long conversation, "
+                f"a cutscene, or they wandered off to make a sandwich).")
+    if kind == "back_from_idle":
+        return f"Finally moving again after {d.get('minutes')} minutes standing still."
+    if kind == "objective":
+        return f"New tracked objective: \"{d.get('text')}\"."
+    if kind == "roast_request":
+        return "The player pressed the ROAST ME button. They're asking for it: give them your best shot about how this session is going."
+    if kind == "ambient":
+        return "Nothing dramatic just happened. Comment on the general state of things, or reply with exactly SKIP if there's nothing worth saying."
+    return f"{kind}: {json.dumps(d)}"
+
+
+def priority(ev: dict) -> int:
+    kind, d = ev.get("type"), ev.get("data") or {}
+    if kind in ("death", "roast_request"):
+        return 100
+    if kind == "kill":
+        return {"civilian": 80, "police": 55}.get(d.get("victim"), 5)
+    if kind == "crash":
+        return 75 if (d.get("fromKmh") or 0) >= 100 else 60
+    if kind == "session_start":
+        return 80 if d.get("reloadAfterDeath") else 45
+    if kind == "combat_end":
+        if (d.get("lowestHealth") or 100) < 15:
+            return 70
+        return 50 if (d.get("kills") or 0) >= 5 else 25
+    return {
+        "fall_damage": 70, "idle": 65, "wanted_up": 50, "level_up": 45, "big_spend": 40,
+        "heavy_damage": 40, "big_payday": 35, "speed_demon": 35, "back_from_idle": 35,
+        "wanted_cleared": 35, "low_health": 30, "objective": 20, "game_launch": 30,
+        "combat_start": 10, "vehicle_enter": 10, "vehicle_exit": 5,
+    }.get(kind, 0)
+
+
+class Session:
+    def __init__(self):
+        self.started = time.time()
+        self.counts = {k: 0 for k in ("death", "reload", "crash", "civilian", "police", "kills", "fights", "fall_damage")}
+        self.spent = 0
+        self.earned = 0
+        self.history: deque[tuple[float, str]] = deque(maxlen=14)
+        self.quips: deque[str] = deque(maxlen=12)
+        self.state: dict = {}
+        self.muted = False
+        self.last_tick = 0.0
+
+    def ingest(self, ev: dict) -> None:
+        kind, d = ev.get("type"), ev.get("data") or {}
+        if ev.get("state"):
+            self.state = ev["state"]
+        if kind == "death":
+            self.counts["death"] += 1
+        elif kind == "session_start" and d.get("reloadAfterDeath"):
+            self.counts["reload"] += 1
+        elif kind == "crash":
+            self.counts["crash"] += 1
+        elif kind == "fall_damage":
+            self.counts["fall_damage"] += 1
+        elif kind == "combat_end":
+            self.counts["fights"] += 1
+        elif kind == "kill":
+            self.counts["kills"] += 1
+            if d.get("victim") in ("civilian", "police"):
+                self.counts[d["victim"]] += 1
+        elif kind == "big_spend":
+            self.spent += d.get("amount") or 0
+        elif kind == "big_payday":
+            self.earned += d.get("amount") or 0
+        elif kind in ("muted", "unmuted"):
+            self.muted = kind == "muted"
+        elif kind == "game_launch":
+            self.muted = bool(d.get("muted"))
+        if kind == "tick":
+            self.last_tick = time.time()
+
+    def remember(self, ev: dict) -> None:
+        if ev.get("type") in ("tick", "muted", "unmuted"):
+            return
+        self.history.append((time.time(), describe(ev, self)))
+
+    def stats_line(self) -> str:
+        c = self.counts
+        mins = int((time.time() - self.started) / 60)
+        tally = [("deaths", c["death"]), ("reloads after death", c["reload"]), ("car crashes", c["crash"]),
+                 ("enemies dropped", c["kills"] - c["civilian"] - c["police"]), ("civilians killed", c["civilian"]),
+                 ("cops killed", c["police"]), ("fights won", c["fights"]), ("bad falls", c["fall_damage"])]
+        parts = [f"{mins} min into the session"] + [f"{name} {n}" for name, n in tally if n]
+        if self.spent:
+            parts.append(f"eddies spent {self.spent:,}")
+        if self.earned:
+            parts.append(f"eddies earned {self.earned:,}")
+        return ", ".join(parts)
+
+    def state_line(self) -> str:
+        st, bits = self.state, []
+        if st.get("health") is not None:
+            bits.append(f"health {st['health']}%")
+        if st.get("level") is not None:
+            bits.append(f"level {st['level']}")
+        if st.get("money") is not None:
+            bits.append(f"{st['money']:,} eddies")
+        if st.get("inVehicle"):
+            bits.append(f"driving {st.get('vehicle') or 'something'} at {kmh(st.get('kmh'))}")
+        if st.get("inCombat"):
+            bits.append("in combat")
+        if st.get("wanted"):
+            bits.append(f"wanted level {st['wanted']}")
+        if st.get("objective"):
+            bits.append(f"tracked objective: \"{st['objective']}\"")
+        if st.get("hour") is not None:
+            bits.append(f"in-game time {st['hour']:02d}:00")
+        return ", ".join(bits) or "unknown"
+
+
+def build_system(cfg: dict) -> str:
+    persona = (HERE / "persona.md").read_text(encoding="utf-8").strip()
+    rules = [
+        SAVAGERY[cfg["savagery"]],
+        "Swearing is allowed when it lands." if cfg["profanity"] else "Keep it clean: no swearing.",
+        f"Keep every line under {cfg['max_words']} words.",
+    ]
+    return persona + "\n\n" + "\n".join(f"- {r}" for r in rules)
+
+
+def build_prompt(batch: list[dict], sess: Session, has_image: bool) -> str:
+    now = time.time()
+    out = ["BACKGROUND (for callbacks only; don't recite it):",
+           f"- Session so far: {sess.stats_line()}.", f"- Current state: {sess.state_line()}."]
+    in_history = sum(1 for ev in batch if ev.get("type") != "ambient")  # already logged by remember()
+    earlier = list(sess.history)[: -in_history or None]
+    if earlier:
+        out.append("EARLIER (oldest first):")
+        out += [f"- {int(now - t)}s ago: {txt}" for t, txt in earlier[-10:]]
+    if sess.quips:
+        out.append("YOUR RECENT LINES (don't reuse their jokes, wording or structure):")
+        out += [f"- {q}" for q in sess.quips]
+    out.append("JUST HAPPENED (react to this):")
+    out += [f"- {describe(ev, sess)}" for ev in batch]
+    if has_image:
+        out.append("A screenshot of the moment is attached.")
+    out.append("Your line:")
+    return "\n".join(out)
+
+
+def clean(text: str, max_words: int) -> str | None:
+    text = " ".join((text or "").split())
+    for a, b in (("\u2019", "'"), ("\u2018", "'"), ("\u201c", '"'), ("\u201d", '"'),
+                 ("\u2014", " - "), ("\u2013", "-"), ("\u2026", "...")):
+        text = text.replace(a, b)
+    text = text.encode("ascii", "ignore").decode()
+    for prefix in ("HECKLR:", "HECKLR//", "Heckler:"):
+        if text.upper().startswith(prefix.upper()):
+            text = text[len(prefix):].strip()
+    if len(text) >= 2 and text[0] == text[-1] and text[0] in "\"'":
+        text = text[1:-1].strip()
+    if not text or text.upper().rstrip(".") == "SKIP":
+        return None
+    words = text.split()
+    if len(words) > max_words + 12:
+        text = " ".join(words[: max_words + 12]).rstrip(",;") + "..."
+    return text
+
+
+# --------------------------------------------------------------------------- Claude backends
+
+class ClaudeCodeBackend:
+    """Headless Claude Code (`claude -p`): uses whatever account Claude Code is logged into,
+    including a Pro/Max subscription."""
+
+    def __init__(self, cfg: dict, system: str):
+        exe = cfg.get("claude_path") or shutil.which("claude")
+        if not exe:
+            raise SystemExit("Can't find the `claude` command. Install Claude Code and run `claude` once to log in, "
+                             "or set claude_path in config.toml.")
+        self.exe = exe
+        self.cfg = cfg
+        STATE_DIR.mkdir(exist_ok=True)
+        self.workdir = STATE_DIR  # neutral folder, so no project CLAUDE.md gets pulled in
+        self.system_file = STATE_DIR / "system_prompt.md"
+        self.system_file.write_text(system, encoding="utf-8")
+
+    def quip(self, prompt: str, image_b64: str | None) -> str | None:
+        content: list[dict] = []
+        if image_b64:
+            content.append({"type": "image", "source": {"type": "base64", "media_type": "image/jpeg", "data": image_b64}})
+        content.append({"type": "text", "text": prompt})
+        msg = json.dumps({"type": "user", "message": {"role": "user", "content": content}})
+        cmd = [self.exe, "-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose",
+               "--system-prompt-file", str(self.system_file), "--tools", "", "--no-session-persistence",
+               "--model", self.cfg["model"]]
+        if self.cfg.get("effort"):
+            cmd += ["--effort", self.cfg["effort"]]
+        proc = subprocess.run(cmd, input=msg + "\n", capture_output=True, text=True, encoding="utf-8",
+                              errors="replace", cwd=self.workdir, timeout=90)
+        result = None
+        for line in proc.stdout.splitlines():
+            try:
+                obj = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            if obj.get("type") == "result":
+                if obj.get("is_error"):
+                    raise RuntimeError(obj.get("result") or "Claude Code reported an error")
+                result = obj.get("result")
+        if result is None:
+            err = (proc.stderr or proc.stdout or "").strip().splitlines()
+            raise RuntimeError(err[-1] if err else f"claude exited with code {proc.returncode}")
+        return result
+
+
+class ApiBackend:
+    """Anthropic API with ANTHROPIC_API_KEY (billed per token, separate from a subscription)."""
+
+    def __init__(self, cfg: dict, system: str):
+        try:
+            import anthropic
+        except ImportError:
+            raise SystemExit("The api backend needs the SDK: pip install anthropic")
+        self.anthropic = anthropic
+        self.client = anthropic.Anthropic()
+        self.system = system
+        self.model = cfg["model"] if cfg["model"].startswith("claude-") else "claude-opus-5-5"
+        self.effort = cfg.get("effort") or "low"
+
+    def quip(self, prompt: str, image_b64: str | None) -> str | None:
+        content: list[dict] = []
+        if image_b64:
+            content.append({"type": "image", "source": {"type": "base64", "media_type": "image/jpeg", "data": image_b64}})
+        content.append({"type": "text", "text": prompt})
+        kwargs = dict(
+            model=self.model,
+            max_tokens=2048,
+            system=[{"type": "text", "text": self.system, "cache_control": {"type": "ephemeral"}}],
+            messages=[{"role": "user", "content": content}],
+            output_config={"effort": self.effort},
+        )
+        if "haiku" not in self.model:
+            # If a safety classifier declines, retry on a fallback model in the same call.
+            kwargs.update(betas=["server-side-fallback-2026-07-01"], fallbacks="default")
+            resp = self.client.beta.messages.create(**kwargs)
+        else:
+            resp = self.client.messages.create(**kwargs)
+        if resp.stop_reason == "refusal":
+            return None
+        return "".join(b.text for b in resp.content if b.type == "text")
+
+
+class EchoBackend:
+    """No Claude at all: prints the prompt. For testing the plumbing."""
+
+    def __init__(self, cfg: dict, system: str):
+        log("echo backend: prompts are printed, Claude isn't called", DIM)
+        self.n = 0
+
+    def quip(self, prompt: str, image_b64: str | None) -> str | None:
+        self.n += 1
+        print(DIM + "\n".join("    | " + line for line in prompt.splitlines()) + RST, flush=True)
+        last = prompt.split("JUST HAPPENED")[-1].split(":", 1)[1].strip().splitlines()[0]
+        return f"[echo #{self.n}] {last[2:80]}"
+
+
+BACKENDS = {"claude-code": ClaudeCodeBackend, "api": ApiBackend, "echo": EchoBackend}
+
+
+# --------------------------------------------------------------------------- screenshots and voice
+
+class Screenshotter:
+    def __init__(self, cfg: dict):
+        self.cfg = cfg
+        self.ok = False
+        try:
+            import mss  # noqa: F401
+            from PIL import Image  # noqa: F401
+            self.ok = True
+        except ImportError:
+            log("screenshots are on but mss/pillow aren't installed: pip install mss pillow", RED)
+
+    def grab(self) -> str | None:
+        if not self.ok:
+            return None
+        try:
+            import mss
+            from PIL import Image
+            with mss.mss() as sct:
+                mons = sct.monitors
+                mon = mons[min(int(self.cfg["screenshot_monitor"]), len(mons) - 1)]
+                raw = sct.grab(mon)
+            img = Image.frombytes("RGB", raw.size, raw.rgb)
+            w = int(self.cfg["screenshot_max_width"])
+            if img.width > w:
+                img = img.resize((w, round(img.height * w / img.width)))
+            out = io.BytesIO()
+            img.save(out, "JPEG", quality=70)
+            return base64.standard_b64encode(out.getvalue()).decode()
+        except Exception as e:  # a failed screenshot should never cost a quip
+            log(f"screenshot failed: {e}", RED)
+            return None
+
+
+def speak(text: str, cfg: dict) -> None:
+    try:
+        if os.name == "nt":
+            select = f"$s.SelectVoice('{cfg['voice_name']}');" if cfg.get("voice_name") else ""
+            script = ("Add-Type -AssemblyName System.Speech;"
+                      "$s=New-Object System.Speech.Synthesis.SpeechSynthesizer;"
+                      f"{select}$s.Rate={int(cfg.get('voice_rate', 1))};"
+                      "$s.Speak([Console]::In.ReadToEnd())")
+            p = subprocess.Popen(["powershell", "-NoProfile", "-Command", script], stdin=subprocess.PIPE,
+                                 creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+            p.stdin.write(text.encode("utf-8"))
+            p.stdin.close()
+        elif sys.platform == "darwin":
+            cmd = ["say"]
+            if cfg.get("voice_name"):
+                cmd += ["-v", cfg["voice_name"]]
+            if int(cfg.get("voice_rate", 1)) > 50:
+                cmd += ["-r", str(cfg["voice_rate"])]
+            subprocess.Popen(cmd + [text])
+        else:
+            for tool in ("spd-say", "espeak"):
+                if shutil.which(tool):
+                    subprocess.Popen([tool, text])
+                    break
+    except Exception as e:
+        log(f"voice failed: {e}", RED)
+
+
+# --------------------------------------------------------------------------- the loop
+
+class Heckler:
+    def __init__(self, cfg: dict, mod_dir: Path, backend_name: str, from_start: bool = False):
+        self.cfg = cfg
+        self.mod_dir = mod_dir
+        system = build_system(cfg)
+        self.backend = BACKENDS[backend_name](cfg, system)
+        self.tail = EventTail(mod_dir / "events.jsonl", from_start=from_start)
+        self.inbox = Inbox(mod_dir / "inbox.txt")
+        self.sess = Session()
+        self.shots = Screenshotter(cfg) if cfg["screenshots"] else None
+        self.pending: list[dict] = []
+        self.busy = threading.Event()
+        self.last_quip_at = 0.0
+        self.last_event_at = time.time()
+        self.min_gap, self.threshold = CHATTINESS[cfg["chattiness"]]
+        self.reel = open(HERE / "highlight_reel.txt", "a", encoding="utf-8")
+
+    # A batch is a burst of related events (heavy hit -> low health -> death) sent as one prompt.
+    def pick_batch(self, now: float) -> list[dict] | None:
+        if self.pending:
+            top = max(priority(e) for e in self.pending)
+            newest = max(e["_rx"] for e in self.pending)
+            oldest = min(e["_rx"] for e in self.pending)
+            settle = 0.7 if top >= MUST_SAY else 1.8
+            if now - newest < settle and now - oldest < 6:
+                return None
+            since = now - self.last_quip_at
+            big_gap = max(10, self.min_gap / 3)
+            if self.sess.muted:
+                asked = [e for e in self.pending if e.get("type") == "roast_request"]
+                self.pending = []
+                return asked or None
+            if ((top >= MUST_SAY and since >= HARD_GAP) or (top >= BIG and since >= big_gap)
+                    or (top >= self.threshold and since >= self.min_gap)):
+                batch, self.pending = self.pending, []
+                return batch
+            # not worth a line yet: drop the small stuff, let big moments wait a little
+            def keep(e):
+                p, age = priority(e), now - e["_rx"]
+                return (p >= MUST_SAY and age < MUST_SAY_MAX_AGE) or (p >= BIG and age < BIG_MAX_AGE)
+            self.pending = [e for e in self.pending if keep(e)]
+            return None
+
+        amb = self.cfg["ambient_minutes"]
+        game_running = now - self.sess.last_tick < 100
+        if amb and game_running and not self.sess.muted and now - max(self.last_quip_at, self.last_event_at) > amb * 60:
+            self.last_event_at = now
+            return [{"type": "ambient", "data": {}, "_rx": now}]
+        return None
+
+    def run_batch(self, batch: list[dict]) -> None:
+        try:
+            kinds = {e["type"] for e in batch}
+            image = None
+            if self.shots and kinds & set(self.cfg["screenshot_events"]):
+                image = self.shots.grab()
+            prompt = build_prompt(batch, self.sess, image is not None)
+            t0 = time.time()
+            raw = self.backend.quip(prompt, image)
+            text = clean(raw, int(self.cfg["max_words"]))
+            if text is None:
+                log("(HECKLR chose silence)", DIM)
+                return
+            self.sess.quips.append(text)
+            self.inbox.add(text)
+            self.last_quip_at = time.time()
+            log(f"HECKLR: {text}  {DIM}({time.time() - t0:.1f}s){RST}", YEL)
+            self.reel.write(f"{time.strftime('%Y-%m-%d %H:%M:%S')}  [{', '.join(sorted(kinds))}]  {text}\n")
+            self.reel.flush()
+            if self.cfg["voice"]:
+                speak(text, self.cfg)
+        except subprocess.TimeoutExpired:
+            log("Claude took too long; skipping that one", RED)
+        except Exception as e:
+            log(f"Claude call failed: {e}", RED)
+            self.last_quip_at = time.time()  # back off instead of hammering a failing backend
+        finally:
+            self.busy.clear()
+
+    def loop(self, stop: threading.Event | None = None) -> None:
+        stop = stop or threading.Event()
+        last_beat = 0.0
+        while not stop.is_set():
+            now = time.time()
+            if now - last_beat >= 5:
+                self.inbox.write()
+                last_beat = now
+            for ev in self.tail.poll():
+                ev["_rx"] = now
+                self.sess.ingest(ev)
+                self.sess.remember(ev)
+                kind = ev.get("type")
+                if kind in ("tick", "muted", "unmuted"):
+                    if kind != "tick":
+                        log(f"HECKLR {kind} from in game", CYN)
+                    continue
+                self.last_event_at = now
+                self.pending.append(ev)
+                log(f"event: {describe(ev, self.sess)}", DIM)
+            if not self.busy.is_set():
+                batch = self.pick_batch(now)
+                if batch:
+                    self.busy.set()
+                    threading.Thread(target=self.run_batch, args=(batch,), daemon=True).start()
+            stop.wait(0.25)
+
+
+# --------------------------------------------------------------------------- simulation
+
+SCRIPT = [
+    (1, "game_launch", {"modVersion": "sim", "muted": False}, {}),
+    (2, "session_start", {"reloadAfterDeath": False}, {"health": 100, "money": 8200, "level": 12, "objective": "Meet Rogue at the Afterlife", "hour": 22}),
+    (3, "vehicle_enter", {"vehicle": "Quadra Type-66 Javelina"}, {"inVehicle": True, "vehicle": "Quadra Type-66 Javelina", "kmh": 0}),
+    (4, "speed_demon", {"kmh": 196, "vehicle": "Quadra Type-66 Javelina"}, {"kmh": 196}),
+    (1, "kill", {"victim": "civilian", "how": "killed", "inVehicle": True}, {}),
+    (1, "wanted_up", {"stars": 2}, {"wanted": 2}),
+    (2, "crash", {"fromKmh": 171, "vehicle": "Quadra Type-66 Javelina"}, {"kmh": 0, "health": 62}),
+    (6, "crash", {"fromKmh": 88, "vehicle": "Quadra Type-66 Javelina"}, {"kmh": 0, "health": 51}),
+    (4, "vehicle_exit", {"vehicle": "Quadra Type-66 Javelina", "seconds": 64, "topKmh": 196}, {"inVehicle": False, "kmh": None}),
+    (3, "combat_start", {}, {"inCombat": True}),
+    (2, "kill", {"victim": "enemy", "how": "killed"}, {}),
+    (1, "heavy_damage", {"lost": 44, "cause": "combat"}, {"health": 7}),
+    (0.5, "low_health", {}, {"health": 7}),
+    (1, "death", {"inCombat": True, "combatSeconds": 9, "killsThisFight": 1}, {"health": 0}),
+    (6, "session_start", {"reloadAfterDeath": True}, {"health": 100, "inCombat": False, "wanted": 0}),
+    (4, "big_spend", {"amount": 27500, "balance": 1200}, {"money": 1200}),
+    (6, "fall_damage", {"lost": 52, "cause": "fall", "dropMeters": 14.5}, {"health": 48}),
+    (6, "idle", {"minutes": 4.0}, {}),
+    (6, "roast_request", {}, {}),
+]
+
+
+def simulate(tmp: Path, stop: threading.Event, speed: float) -> None:
+    path = tmp / "events.jsonl"
+    path.write_text("")
+    state = {"health": 100, "money": 8200, "level": 12, "inCombat": False, "inVehicle": False, "wanted": 0, "hour": 22}
+    seq = 0
+    for delay, kind, data, st in SCRIPT:
+        if stop.wait(delay * speed):
+            return
+        state.update(st)
+        seq += 1
+        line = {"seq": seq, "t": int(time.time()), "type": kind, "data": data, "state": dict(state)}
+        with open(path, "a", encoding="utf-8") as f:
+            f.write(json.dumps(line) + "\n")
+    stop.wait(30 * speed)
+    stop.set()
+
+
+# --------------------------------------------------------------------------- main
+
+def main() -> int:
+    _enable_ansi()
+    ap = argparse.ArgumentParser(description="HECKLR: Claude heckles your Cyberpunk 2077 run.")
+    ap.add_argument("--config", type=Path, help="path to config.toml")
+    ap.add_argument("--install", action="store_true", help="copy the CET mod into the game folder and exit")
+    ap.add_argument("--simulate", action="store_true", help="play back a fake session (no game needed)")
+    ap.add_argument("--sim-speed", type=float, default=1.0, help="multiply the fake session's delays")
+    ap.add_argument("--backend", choices=sorted(BACKENDS), help="override the backend from config.toml")
+    ap.add_argument("--model", help="override the model from config.toml")
+    args = ap.parse_args()
+
+    cfg = load_config(args.config)
+    if args.model:
+        cfg["model"] = args.model
+    if args.install:
+        return install(cfg)
+    backend = args.backend or cfg["backend"]
+    if backend == "api" and not cfg["model"].startswith("claude-"):
+        cfg["model"] = "claude-opus-5-5"
+
+    print(f"{RED}HECKLR//{RST} {DIM}backend={backend} model={cfg['model']} savagery={cfg['savagery']} "
+          f"chattiness={cfg['chattiness']}{RST}")
+    if "_path" not in cfg and not args.simulate:
+        log("No config.toml found; using defaults. Copy config.example.toml to config.toml to change them.", DIM)
+
+    stop = threading.Event()
+    if args.simulate:
+        tmp = Path(tempfile.mkdtemp(prefix="heckler-sim-"))
+        cfg["ambient_minutes"] = 0
+        h = Heckler(cfg, tmp, backend, from_start=True)
+        threading.Thread(target=simulate, args=(tmp, stop, args.sim_speed), daemon=True).start()
+        log(f"simulating a session in {tmp}", CYN)
+    else:
+        mod_dir = resolve_mod_dir(cfg)
+        if not mod_dir.exists():
+            log(f"Mod folder not found: {mod_dir}", RED)
+            log("Run `python heckler.py --install` first (and set game_dir in config.toml).", RED)
+            return 1
+        h = Heckler(cfg, mod_dir, backend)
+        log(f"watching {mod_dir}. Launch the game whenever. Ctrl+C to quit.", CYN)
+
+    try:
+        h.loop(stop)
+        while h.busy.is_set():  # let the last quip finish in simulate mode
+            time.sleep(0.2)
+    except KeyboardInterrupt:
+        pass
+    print(f"\n{DIM}Session tally: {h.sess.stats_line()}{RST}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

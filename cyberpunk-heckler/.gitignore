@@ -1,0 +1,4 @@
+companion/config.toml
+companion/.heckler/
+companion/highlight_reel.txt
+__pycache__/
