@@ -51,13 +51,14 @@ Every time you play
   1. Double-click "Start HECKLR.bat" in this folder and leave the window open.
      In Vortex: Mods > right-click HECKLR > Open in File Manager, or add the .bat
      as a tool on the Vortex dashboard so it's one click.
-  2. Launch the game. Comments appear as a speech bubble at the top of the screen.
+  2. Launch the game. Comments appear as dialogue subtitles ("HECKLR: ..."), like an
+     NPC talking. The game's subtitles option must be on (Settings > Interface).
 
 Where this folder is
   <Cyberpunk 2077>\\bin\\x64\\plugins\\cyber_engine_tweaks\\mods\\heckler
 
 In game
-  Open the CET overlay for the HECKLR settings window (mute, voice on/off, bubble
+  Open the CET overlay for the HECKLR settings window (mute, voice on/off, subtitles or bubble, bubble
   position/size, Roast me now). Bind hotkeys under CET overlay > Bindings > HECKLR.
 
 Voice

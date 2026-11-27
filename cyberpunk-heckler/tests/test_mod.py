@@ -32,7 +32,10 @@ function registerHotkey(id, label, fn) hotkeys[id] = fn end
 function Observe(cls, method, fn) observers[cls .. "::" .. method] = fn end
 function IsDefined(x) return x ~= nil end
 function GetDisplayResolution() return 2560, 1440 end
-function ToVariant(x) return x end
+function ToVariant(x, typeName) return { value = x, typeName = typeName } end
+function CreateCRUID(n) return { hash = n } end
+scnDialogLineData = { new = function() return {} end }
+scnDialogLineType = { Regular = "Regular" }
 
 gamedataStatPoolType = { Health = "Health" }
 gamedataStatType = { Level = "Level" }
@@ -41,7 +44,8 @@ SimpleScreenMessage = { new = function() return {} end }
 
 local bbDefs = { PlayerStateMachine = { Combat = "Combat" },
                  UI_WantedBar = { CurrentWantedLevel = "Wanted" },
-                 UI_Notifications = { OnscreenMessage = "Msg" } }
+                 UI_Notifications = { OnscreenMessage = "Msg" },
+                 UIGameData = { ShowDialogLine = "ShowDialogLine", HideDialogLine = "HideDialogLine" } }
 function GetAllBlackboardDefs() return bbDefs end
 
 local player = {}
@@ -59,7 +63,7 @@ function makeNpc(hash)
   return npc
 end
 
-nativeMessages = {}
+blackboardWrites = {}
 Game = {
   GetPlayer = function() if W.playerExists then return player end return nil end,
   GetStatPoolsSystem = function() return { GetStatPoolValue = function(_, id, t, perc) return W.health end } end,
@@ -69,7 +73,7 @@ Game = {
     GetLocalInstanced = function() return { GetInt = function() return W.combat end } end,
     Get = function(_, def)
       return { GetInt = function() return W.wanted end,
-               SetVariant = function(_, k, v) table.insert(nativeMessages, v.message) end }
+               SetVariant = function(_, k, v) table.insert(blackboardWrites, { key = k, variant = v }) end }
     end } end,
   GetMountedVehicle = function() if W.vehicle then return veh end return nil end,
   GetTimeSystem = function() return { GetGameTime = function() return { Hours = function() return W.hour end } end } end,
@@ -139,6 +143,7 @@ def main():
     tmp = Path(tempfile.mkdtemp(prefix="heckler-modtest-"))
     try:
         (tmp / "inbox.txt").write_text("#alive 1\n100\tstale line from last time\n", encoding="utf-8")
+        (tmp / "settings.txt").unlink(missing_ok=True)
         g = Game(tmp)
         lua_g = g.lua.globals()
 
@@ -215,13 +220,40 @@ def main():
         lua_g.hotkeys["heckler_voice"]()
         check(g.kinds() == ["voice_off"], "voice toggle")
 
-        print("inbox -> bubble")
+        print("inbox -> game subtitles (default)")
         (tmp / "inbox.txt").write_text("#alive 2\n100\tstale line from last time\n200\tNice parking.\n", encoding="utf-8")
         g.run(1.0)
-        drawn = list(lua_g.drawn.values())
-        print("    drawn:", drawn)
-        check("Nice parking." in drawn, "new quip drawn")
-        check("stale line from last time" not in drawn, "stale quip skipped")
+        writes = [dict(w.items()) for w in lua_g.blackboardWrites.values()]
+        shows = [w for w in writes if w["key"] == "ShowDialogLine"]
+        check(len(shows) == 1, f"one ShowDialogLine write: {len(shows)}")
+        if shows:
+            variant = shows[0]["variant"]
+            line = variant.value[1]
+            check(variant.typeName == "array:scnDialogLineData", "sent as array:scnDialogLineData")
+            check(line.text == "Nice parking." and line.speakerName == "HECKLR", f"line text/speaker: {line.text!r} {line.speakerName!r}")
+            check(line.type == "Regular" and line.id.hash > 0 and line.duration >= 4, "line type, id, duration")
+        check(len(list(lua_g.drawn.values())) == 0, "no bubble while subtitles work")
+        g.run(13.0)
+        writes = [dict(w.items()) for w in lua_g.blackboardWrites.values()]
+        hides = [w for w in writes if w["key"] == "HideDialogLine"]
+        check(len(hides) == 1 and hides[0]["variant"].typeName == "array:CRUID", "line hidden after its duration")
+        check("stale line from last time" not in [w["variant"].value[1].text for w in writes if w["key"] == "ShowDialogLine"], "stale quip skipped")
+
+        print("subtitles unavailable -> bubble fallback")
+        lua_g.scnDialogLineData = None
+        g.mod.say("Fallback works.")
+        g.run(1.0)
+        check("Fallback works." in list(lua_g.drawn.values()), "bubble shown when subtitles fail")
+
+        print("bubble mode")
+        g.run(13.0)
+        (tmp / "settings.txt").write_text("display=bubble\n", encoding="utf-8")
+        g2 = Game(tmp)
+        g2.mod.say("Bubble mode.")
+        g2.run(1.0)
+        check("Bubble mode." in list(g2.lua.globals().drawn.values()), "bubble mode draws the bubble")
+        check(not any(dict(w.items())["key"] == "ShowDialogLine" for w in g2.lua.globals().blackboardWrites.values()),
+              "bubble mode sends no subtitle")
 
         lines = (tmp / "events.jsonl").read_text(encoding="utf-8").splitlines()
         check(all(json.loads(l) for l in lines), f"all {len(lines)} event lines are valid JSON")

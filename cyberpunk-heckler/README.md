@@ -9,7 +9,7 @@ A Cyberpunk 2077 mod that watches you play and makes snarky comments about it, w
 - blow a pile of eddies, level up, or pick up a new objective
 - stand still for four minutes
 
-Lines show up as a speech bubble at the top of the screen and are read aloud. You can also attach screenshots so Claude can see what happened.
+Lines show up as in-game dialogue subtitles, `HECKLR: ...`, just like an NPC talking, and are read aloud. A speech-bubble overlay is available instead. You can also attach screenshots so Claude can see what happened.
 
 ```
 HECKLR: Fourteen seconds behind the wheel, one pedestrian flattened at 196. Rogue's gonna hear about this before you even park.
@@ -25,7 +25,7 @@ HECKLR: Fourteen and a half meters straight down, V. Spent 27,500 eddies and sti
  ┌──────────────────────────────┐   events.jsonl  ┌──────────────────────┐  claude -p  ┌──────────────┐
  │ mod/heckler/init.lua         │ ──────────────> │ picks the moments    │ ──────────> │ your Pro/Max │
  │  watches health, cars, heat… │                 │ worth a line, builds │ <────────── │ subscription │
- │  draws the speech bubble     │ <────────────── │ the prompt           │             └──────────────┘
+ │  shows the line as subtitles │ <────────────── │ the prompt           │             └──────────────┘
  └──────────────────────────────┘    inbox.txt    └──────────────────────┘
 ```
 
@@ -33,7 +33,7 @@ Cyber Engine Tweaks mods can't open network connections, so the in-game half wri
 
 ## Install with Vortex
 
-1. Get [`dist/HECKLR-1.1.0.zip`](dist/HECKLR-1.1.0.zip), or build it with `python build_vortex.py`.
+1. Get [`dist/HECKLR-1.2.0.zip`](dist/HECKLR-1.2.0.zip), or build it with `python build_vortex.py`.
 2. In Vortex, with Cyberpunk 2077 selected, open **Mods** and drag the zip onto the **Drop File(s)** area, or use **Install From File**. Then enable and deploy it as usual.
 3. You also need Cyber Engine Tweaks, Python 3.11+, and Claude Code logged in with your Claude account (steps 1–3 below).
 4. Each time you play, run **Start HECKLR.bat** in `<game>\bin\x64\plugins\cyber_engine_tweaks\mods\heckler\` and leave it open. To get there from Vortex, right-click the mod and choose **Open in File Manager**. You can also add the .bat as a tool on the Vortex dashboard to start it with one click.
@@ -54,6 +54,7 @@ Settings go in `companion\config.toml` inside that folder. It's created on first
 Open the CET overlay to get a **HECKLR settings** window with these controls:
 
 - mute (this also stops the Claude calls)
+- show lines as dialogue subtitles, a speech bubble, or both
 - bubble position, width and text size
 - an option to also use the game's native on-screen message
 - *Roast me now*, *Test bubble* and *Replay last* buttons

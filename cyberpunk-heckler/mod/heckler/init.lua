@@ -13,7 +13,7 @@
   renames something, that one detector goes quiet instead of breaking the mod.
 ]]
 
-local Heckler = { version = "1.1.0" }
+local Heckler = { version = "1.2.0" }
 
 local EVENTS_FILE   = "events.jsonl"
 local INBOX_FILE    = "inbox.txt"
@@ -37,7 +37,8 @@ local BIG_PAYDAY        = 2000
 -- Settings (persisted to settings.txt) ---------------------------------------
 local settings = {
   muted        = false,
-  showBubble   = true,
+  display      = "subtitles", -- "subtitles" (game dialogue subtitles), "bubble", or "both"
+  showBubble   = true,      -- (old setting, kept so older settings.txt files still load)
   showNative   = false,   -- also push quips through the game's own on-screen message
   voice        = true,    -- companion reads lines aloud
   bubbleY      = 0.11,    -- fraction of screen height
@@ -174,7 +175,8 @@ local function loadSettings()
     local k, v = line:match("^([%w_]+)=(.*)$")
     if k and settings[k] ~= nil then
       if type(settings[k]) == "boolean" then settings[k] = (v == "true")
-      elseif type(settings[k]) == "number" then settings[k] = tonumber(v) or settings[k] end
+      elseif type(settings[k]) == "number" then settings[k] = tonumber(v) or settings[k]
+      else settings[k] = v end
     end
   end
   f:close()
@@ -469,6 +471,58 @@ local function nativeMessage(text, seconds)
   end)
 end
 
+-- Game dialogue subtitles ----------------------------------------------------
+-- The game's subtitle widget listens on the UIGameData blackboard: ShowDialogLine takes an
+-- array of scnDialogLineData, HideDialogLine an array of line IDs. Lines show up exactly
+-- like an NPC talking ("HECKLR: ..."), as long as subtitles are on in the game's settings.
+local SPEAKER = "HECKLR"
+local subtitleSeq = 0
+local subtitleError = nil
+
+local function makeLineId(n)
+  local id = try(function() return CreateCRUID(n) end)
+  if id == nil then
+    id = try(function() local c = CRUID.new(); c.hash = n; return c end)
+  end
+  return id
+end
+
+local function subtitleShow(text, seconds)
+  subtitleSeq = subtitleSeq + 1
+  local ok, result = pcall(function()
+    local line = scnDialogLineData.new()
+    line.id = makeLineId(4210000 + subtitleSeq)
+    line.text = text
+    line.type = scnDialogLineType.Regular
+    line.speaker = Game.GetPlayer()
+    line.speakerName = SPEAKER
+    line.isPersistent = false
+    line.duration = seconds
+    local defs = GetAllBlackboardDefs()
+    Game.GetBlackboardSystem():Get(defs.UIGameData)
+      :SetVariant(defs.UIGameData.ShowDialogLine, ToVariant({ line }, "array:scnDialogLineData"), true)
+    return line.id
+  end)
+  if not ok then
+    if subtitleError == nil then print("[HECKLR] couldn't show a game subtitle, using the bubble instead: " .. tostring(result)) end
+    subtitleError = tostring(result)
+    return nil
+  end
+  return result
+end
+
+local function subtitleHide(id)
+  if id == nil then return end
+  pcall(function()
+    local defs = GetAllBlackboardDefs()
+    Game.GetBlackboardSystem():Get(defs.UIGameData)
+      :SetVariant(defs.UIGameData.HideDialogLine, ToVariant({ id }, "array:CRUID"), true)
+  end)
+end
+
+local function wantsSubtitles() return settings.display == "subtitles" or settings.display == "both" end
+local function wantsBubble() return settings.display == "bubble" or settings.display == "both" end
+
 local function durationFor(text)
   local words = 0
   for _ in text:gmatch("%S+") do words = words + 1 end
@@ -482,11 +536,20 @@ end
 
 local function advanceQuips()
   local t = now()
-  if current and t - current.shownAt >= current.duration then current = nil end
+  if current and t - current.shownAt >= current.duration then
+    subtitleHide(current.subtitleId)
+    current = nil
+  end
   if current == nil and #quipQueue > 0 then
     local text = table.remove(quipQueue, 1)
     current = { text = text, shownAt = t, duration = durationFor(text) }
     lastQuip = text
+    if wantsSubtitles() then
+      current.subtitleId = subtitleShow(text, current.duration)
+      current.bubble = wantsBubble() or current.subtitleId == nil -- fall back if subtitles failed
+    else
+      current.bubble = true
+    end
     if settings.showNative then nativeMessage(text, current.duration) end
   end
 end
@@ -533,7 +596,7 @@ local C = {
 }
 
 local function drawBubble()
-  if not (current and settings.showBubble) then return end
+  if not (current and current.bubble) then return end
   local t = now() - current.shownAt
   local alpha = math.min(1, t / 0.25, (current.duration - t) / 0.6)
   if alpha <= 0 then return end
@@ -543,7 +606,7 @@ local function drawBubble()
   if ok and type(rw) == "number" and type(rh) == "number" then w, h = rw, rh end
   local width = w * settings.bubbleWidth
 
-  ImGui.SetNextWindowPos(w * 0.5, h * settings.bubbleY, ImGuiCond.Always, 0.5, 0.0)
+  ImGui.SetNextWindowPos((w - width) * 0.5, h * settings.bubbleY, ImGuiCond.Always)
   ImGui.SetNextWindowSize(width, 0, ImGuiCond.Always)
   ImGui.PushStyleVar(ImGuiStyleVar.WindowRounding, 3)
   ImGui.PushStyleVar(ImGuiStyleVar.WindowBorderSize, 2)
@@ -597,8 +660,15 @@ local function drawSettings()
     if changed then setMuted(v) end
     v, changed = ImGui.Checkbox("Speak lines aloud", settings.voice)
     if changed then setVoice(v) end
-    v, changed = ImGui.Checkbox("Show speech bubble", settings.showBubble)
-    if changed then settings.showBubble = v; saveSettings() end
+    ImGui.Text("Show lines as:")
+    for _, mode in ipairs({ { "subtitles", "Dialogue subtitles" }, { "bubble", "Speech bubble" }, { "both", "Both" } }) do
+      ImGui.SameLine()
+      if ImGui.RadioButton(mode[2], settings.display == mode[1]) then settings.display = mode[1]; saveSettings() end
+    end
+    if subtitleError and wantsSubtitles() then
+      ImGui.TextColored(C.red[1], C.red[2], C.red[3], 1, "Subtitles failed, showing the bubble instead (see CET console).")
+    end
+    ImGui.TextColored(0.6, 0.6, 0.6, 1, "Subtitles need the game's subtitle option on (Settings > Interface).")
     v, changed = ImGui.Checkbox("Also use the game's on-screen message", settings.showNative)
     if changed then settings.showNative = v; saveSettings() end
     v, changed = ImGui.SliderFloat("Bubble height", settings.bubbleY, 0.02, 0.85, "%.2f")
