@@ -30,8 +30,9 @@ claude_path = ''
 # ---------------------------------------------------------------------------
 # Personality
 
-# 1 = gentle ribbing ... 3 = snarky ... 5 = merciless (still no slurs or real-world insults).
-savagery = 3
+# 1 = gentle ribbing ... 3 = snarky ... 5 = merciless ... 6 = UNHINGED (constant swearing
+# and name-calling). The Savagery slider in the in-game settings window overrides this.
+savagery = 6
 
 # Allow swearing? (Cyberpunk-appropriate, never aimed at real-world groups.)
 profanity = true

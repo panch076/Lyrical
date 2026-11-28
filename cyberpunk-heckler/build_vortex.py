@@ -58,7 +58,8 @@ Where this folder is
   <Cyberpunk 2077>\\bin\\x64\\plugins\\cyber_engine_tweaks\\mods\\heckler
 
 In game
-  Open the CET overlay for the HECKLR settings window (mute, voice on/off, subtitles or bubble, bubble
+  Open the CET overlay for the HECKLR settings window (mute, savagery up to
+  UNHINGED, voice on/off, subtitles or bubble, bubble
   position/size, Roast me now). Bind hotkeys under CET overlay > Bindings > HECKLR.
 
 Voice
@@ -70,7 +71,7 @@ Voice
 
 Settings
   companion\\config.toml is created the first time you start it. Change how mean
-  (savagery 1-5), how chatty (chattiness 1-5), the model (opus / sonnet / haiku),
+  (savagery 1-6), how chatty (chattiness 1-5), the model (opus / sonnet / haiku),
   voice, and screenshots there. Edit companion\\persona.md to change who HECKLR is.
 
 Usage

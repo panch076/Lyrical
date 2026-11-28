@@ -13,7 +13,7 @@
   renames something, that one detector goes quiet instead of breaking the mod.
 ]]
 
-local Heckler = { version = "1.5.0" }
+local Heckler = { version = "1.6.0" }
 
 local EVENTS_FILE   = "events.jsonl"
 local INBOX_FILE    = "inbox.txt"
@@ -41,6 +41,7 @@ local settings = {
   showBubble   = true,      -- (old setting, kept so older settings.txt files still load)
   showNative   = false,   -- also push quips through the game's own on-screen message
   voice        = true,    -- companion reads lines aloud
+  savagery     = 6,       -- 1 gentle ... 5 merciless, 6 UNHINGED
   bubbleY      = 0.11,    -- fraction of screen height
   fontScale    = 1.25,
   bubbleWidth  = 0.40,    -- fraction of screen width
@@ -888,6 +889,13 @@ local function drawSettings()
 
     local v, changed = ImGui.Checkbox("Mute (stops Claude calls too)", settings.muted)
     if changed then setMuted(v) end
+    local names = { "gentle", "teasing", "snarky", "brutal", "merciless", "UNHINGED" }
+    v, changed = ImGui.SliderInt("Savagery", settings.savagery, 1, 6, names[settings.savagery] or "%d")
+    if changed and v ~= settings.savagery then
+      settings.savagery = math.max(1, math.min(6, v))
+      saveSettings()
+      emit("savagery", { level = settings.savagery })
+    end
     v, changed = ImGui.Checkbox("Speak lines aloud", settings.voice)
     if changed then setVoice(v) end
     ImGui.Text("Show lines as:")
@@ -931,7 +939,8 @@ registerForEvent("onInit", function()
   hookFights()
   hookShops()
   hookSessions()
-  emit("game_launch", { modVersion = Heckler.version, muted = settings.muted, voice = settings.voice })
+  emit("game_launch", { modVersion = Heckler.version, muted = settings.muted, voice = settings.voice,
+                        savagery = settings.savagery })
   print("[HECKLR] online. Try not to embarrass yourself.")
 end)
 

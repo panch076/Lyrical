@@ -38,7 +38,7 @@ Cyber Engine Tweaks mods can't open network connections, so the in-game half wri
 
 ## Install with Vortex
 
-1. Get [`dist/HECKLR-1.5.0.zip`](dist/HECKLR-1.5.0.zip), or build it with `python build_vortex.py`.
+1. Get [`dist/HECKLR-1.6.0.zip`](dist/HECKLR-1.6.0.zip), or build it with `python build_vortex.py`.
 2. In Vortex, with Cyberpunk 2077 selected, open **Mods** and drag the zip onto the **Drop File(s)** area, or use **Install From File**. Then enable and deploy it as usual.
 3. You also need Cyber Engine Tweaks, Python 3.11+, and Claude Code logged in with your Claude account (steps 1–3 below).
 4. Each time you play, run **Start HECKLR.bat** in `<game>\bin\x64\plugins\cyber_engine_tweaks\mods\heckler\` and leave it open. To get there from Vortex, right-click the mod and choose **Open in File Manager**. You can also add the .bat as a tool on the Vortex dashboard to start it with one click.
@@ -59,6 +59,7 @@ Settings go in `companion\config.toml` inside that folder. It's created on first
 Open the CET overlay to get a **HECKLR settings** window with these controls:
 
 - mute (this also stops the Claude calls)
+- savagery, from gentle up to UNHINGED
 - show lines as dialogue subtitles, a speech bubble, or both
 - bubble position, width and text size
 - an option to also use the game's native on-screen message
@@ -73,7 +74,7 @@ Everything is in `companion/config.toml`:
 
 | Setting | What it does |
 |---|---|
-| `savagery` 1–5 | Gentle ribbing to merciless roast. It still never goes after real-world identity. |
+| `savagery` 1–6 | 1 is gentle ribbing and 5 a merciless roast. 6 is **UNHINGED**: constant swearing, a new insulting nickname every line, deranged tangents. It's the default. Change it with the *Savagery* slider in the in-game settings window, which overrides this. It never uses slurs or goes after real-world identity. |
 | `chattiness` 1–5 | How often it talks. Deaths and roast requests always get a line. |
 | `profanity` | Allow swearing. |
 | `ambient_minutes` | How often it comments when nothing dramatic happens (0 = never). |

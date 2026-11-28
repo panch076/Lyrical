@@ -69,15 +69,21 @@ MUST_SAY_MAX_AGE = 25  # give up on a must-say event if it waited this long
 BIG = 70               # big moments (civilian kill, fast crash, bad fall) get a shorter cooldown ...
 BIG_MAX_AGE = 20       # ... and wait this long for it instead of being dropped
 
-CONTROL_EVENTS = ("tick", "muted", "unmuted", "voice_on", "voice_off")  # settings, not gameplay
+CONTROL_EVENTS = ("tick", "muted", "unmuted", "voice_on", "voice_off", "savagery")  # settings, not gameplay
 
 SAVAGERY = {
-    1: "Savagery 1/5: affectionate teasing. Think supportive friend who can't resist a joke.",
-    2: "Savagery 2/5: light sarcasm with a warm undertone.",
-    3: "Savagery 3/5: properly snarky. Sharp, dry, a little mean, always funny.",
-    4: "Savagery 4/5: brutal. You have no patience for their incompetence and you say so.",
-    5: "Savagery 5/5: merciless roast-battle energy. Every failure is a gift and you savor it.",
+    1: "Savagery 1/6: affectionate teasing. Think supportive friend who can't resist a joke.",
+    2: "Savagery 2/6: light sarcasm with a warm undertone.",
+    3: "Savagery 3/6: properly snarky. Sharp, dry, a little mean, always funny. A mocking nickname now and then.",
+    4: "Savagery 4/6: brutal. You have no patience for their incompetence, you say so, and you call them names.",
+    5: "Savagery 5/6: merciless roast-battle energy. Every failure is a gift you savor, and every line has an insult in it.",
+    6: ("Savagery 6/6, UNHINGED: you have completely lost it. Feral, chaotic, gleefully deranged. "
+        "Call the player names in almost every line, and invent new ones from whatever they just did "
+        "(Sir Crashes-a-Lot, you chrome-plated disappointment, gonk-brained meat puppet, discount Delamain). "
+        "Go off on short deranged tangents, make wild accusations, have the occasional ALL-CAPS meltdown, "
+        "act personally betrayed by their choices. Still specific and funny: unhinged, not random noise."),
 }
+SAVAGERY_NAMES = {1: "gentle", 2: "teasing", 3: "snarky", 4: "brutal", 5: "merciless", 6: "UNHINGED"}
 
 
 # --------------------------------------------------------------------------- output
@@ -106,7 +112,7 @@ def load_config(path: Path | None) -> dict:
                 cfg.update(tomllib.load(f))
             cfg["_path"] = str(p)
             break
-    cfg["savagery"] = max(1, min(5, int(cfg["savagery"])))
+    cfg["savagery"] = max(1, min(6, int(cfg["savagery"])))
     cfg["chattiness"] = max(1, min(5, int(cfg["chattiness"])))
     return cfg
 
@@ -489,6 +495,7 @@ class Session:
         self.state: dict = {}
         self.muted = False
         self.voice: bool | None = None  # set by the in-game checkbox; None = use config.toml
+        self.savagery: int | None = None  # set by the in-game slider; None = use config.toml
         self.dialogue: deque[tuple[float, str, str]] = deque(maxlen=16)  # (time, speaker, text)
         self.last_dialogue_at = 0.0
         self.conversation_lines = 0
@@ -520,10 +527,14 @@ class Session:
             self.muted = kind == "muted"
         elif kind in ("voice_on", "voice_off"):
             self.voice = kind == "voice_on"
+        elif kind == "savagery" and d.get("level"):
+            self.savagery = max(1, min(6, int(d["level"])))
         elif kind == "game_launch":
             self.muted = bool(d.get("muted"))
             if d.get("voice") is not None:
                 self.voice = bool(d["voice"])
+            if d.get("savagery"):
+                self.savagery = max(1, min(6, int(d["savagery"])))
         elif kind == "dialogue":
             self.dialogue.append((time.time(), "V" if d.get("you") else str(d.get("speaker") or "someone"),
                                   str(d.get("text") or "")))
@@ -573,16 +584,33 @@ class Session:
 
 
 def build_system(cfg: dict) -> str:
-    persona = (HERE / "persona.md").read_text(encoding="utf-8").strip()
-    rules = [
-        SAVAGERY[cfg["savagery"]],
-        "Swearing is allowed when it lands." if cfg["profanity"] else "Keep it clean: no swearing.",
-        f"Keep every line under {cfg['max_words']} words.",
-    ]
-    return persona + "\n\n" + "\n".join(f"- {r}" for r in rules)
+    # The tone (savagery, swearing, length) changes from the in-game slider, so it goes in each prompt instead.
+    return (HERE / "persona.md").read_text(encoding="utf-8").strip()
 
 
-def build_prompt(batch: list[dict], sess: Session, has_image: bool) -> str:
+def savagery(cfg: dict, sess: "Session") -> int:
+    return sess.savagery or cfg["savagery"]
+
+
+def max_words(cfg: dict, sess: "Session") -> int:
+    base = int(cfg["max_words"])
+    return max(base, 32) if savagery(cfg, sess) >= 6 else base  # rants need a little room
+
+
+def tone(cfg: dict, sess: "Session") -> str:
+    level = savagery(cfg, sess)
+    if not cfg["profanity"]:
+        swearing = "Keep it clean: no real swear words (made-up ones are fine)."
+    elif level >= 6:
+        swearing = "Swear constantly and creatively. Fuck, shit, ass, dipshit: go wild."
+    elif level >= 4:
+        swearing = "Swear freely."
+    else:
+        swearing = "Swearing is allowed when it lands."
+    return f"TONE: {SAVAGERY[level]} {swearing} Keep it under {max_words(cfg, sess)} words."
+
+
+def build_prompt(batch: list[dict], sess: Session, has_image: bool, cfg: dict | None = None) -> str:
     now = time.time()
     out = ["BACKGROUND (for callbacks only; don't recite it):",
            f"- Session so far: {sess.stats_line()}.", f"- Current state: {sess.state_line()}."]
@@ -596,12 +624,14 @@ def build_prompt(batch: list[dict], sess: Session, has_image: bool) -> str:
         out.append("RECENT DIALOGUE (what characters said out loud, oldest first):")
         out += [f"- {spk}: {txt}" for _, spk, txt in talk[-12:]]
     if sess.quips:
-        out.append("YOUR RECENT LINES (don't reuse their jokes, wording or structure):")
+        out.append("YOUR RECENT LINES. Every joke, callback, nickname and phrase in these is used up; find new material:")
         out += [f"- {q}" for q in sess.quips]
     out.append("JUST HAPPENED (react to this):")
     out += [f"- {describe(ev, sess)}" for ev in batch]
     if has_image:
         out.append("A screenshot of the moment is attached.")
+    if cfg is not None:
+        out.append(tone(cfg, sess))
     out.append("Your line:")
     return "\n".join(out)
 
@@ -1226,10 +1256,10 @@ class Heckler:
             image = None
             if self.shots and kinds & set(self.cfg["screenshot_events"]):
                 image = self.shots.grab()
-            prompt = build_prompt(batch, self.sess, image is not None)
+            prompt = build_prompt(batch, self.sess, image is not None, self.cfg)
             t0 = time.time()
             raw = self.backend.quip(prompt, image)
-            text = clean(raw, int(self.cfg["max_words"]))
+            text = clean(raw, max_words(self.cfg, self.sess))
             if text is None:
                 log("(HECKLR chose silence)", DIM)
                 return
@@ -1272,7 +1302,11 @@ class Heckler:
                 kind = ev.get("type")
                 if kind in CONTROL_EVENTS:
                     if kind != "tick":
-                        log(f"HECKLR {kind.replace('_', ' ')} from in game", CYN)
+                        if kind == "savagery":
+                            lvl = self.sess.savagery or self.cfg["savagery"]
+                            log(f"savagery set to {lvl} ({SAVAGERY_NAMES[lvl]}) from in game", CYN)
+                        else:
+                            log(f"HECKLR {kind.replace('_', ' ')} from in game", CYN)
                     continue
                 self.last_event_at = now
                 self.pending.append(ev)

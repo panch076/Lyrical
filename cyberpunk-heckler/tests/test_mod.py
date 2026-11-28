@@ -181,6 +181,7 @@ def main():
         k = [e["type"] for e in evs]
         check(k[:2] == ["game_launch", "session_start"], f"launch + session start: {k}")
         check(evs[0]["data"].get("voice") is True, "game_launch reports voice on")
+        check(evs[0]["data"].get("savagery") == 6, "game_launch reports savagery (UNHINGED by default)")
 
         print("driving")
         g.run(1.0, vehicle="Quadra Type-66", speed=0)
