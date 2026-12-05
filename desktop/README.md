@@ -4,6 +4,8 @@ A cross-platform version of Lyrical built with [Tauri](https://tauri.app). It's 
 
 - **Floating lyrics**: a borderless, always-on-top box. It shows three lines with the current one in the middle and rolls as the song plays; lines fill in as they're sung. Drag it anywhere and resize it from the corner. You can make it click-through.
 - **Full-screen lyrics**: blurred-artwork background, artwork, scrubber, and lyrics that scroll with a cascading animation. Click a line to jump to it, scroll to look around. Press `Esc` to exit, `Space` to play/pause, `Ctrl+←/→` to skip.
+- **Size**: make the floating box or full screen bigger or smaller with `Ctrl` + scroll, `Ctrl +` / `Ctrl −` (`Ctrl 0` resets), or the sliders in Settings.
+- **Visualizer**: in full screen, soft bars under the controls move with whatever is playing. Press `V` or use the button in the top-right corner to turn it on or off. On Windows it listens to the speakers' output (nothing is recorded or saved); on Linux it uses the PulseAudio/PipeWire monitor of the default output.
 - **Tray icon**: toggle the floating box, open full screen, turn on click-through, open settings, quit.
 
 ## How it finds the song
@@ -26,7 +28,7 @@ On GNOME, apps can't force themselves above other windows. If the floating box f
 
 ## Develop
 
-Requires Node 22+ and Rust (stable). Linux additionally needs `libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev`.
+Requires Node 22+ and Rust (stable). Linux additionally needs `libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libasound2-dev`.
 
     npm install
     npm run tauri dev        # run the app

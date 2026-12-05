@@ -43,6 +43,9 @@ export interface Settings {
   syncOffset: number;
   clickThrough: boolean;
   floatingVisible: boolean;
+  floatingZoom: number;
+  fullscreenZoom: number;
+  visualizer: boolean;
 }
 
 export type Platform = "windows" | "linux" | "macos";

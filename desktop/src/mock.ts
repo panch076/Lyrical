@@ -70,6 +70,9 @@ export function mockBridge(): Bridge {
     syncOffset: 0,
     clickThrough: false,
     floatingVisible: true,
+    floatingZoom: 1,
+    fullscreenZoom: 1,
+    visualizer: true,
   };
 
   const position = () => {
@@ -91,6 +94,18 @@ export function mockBridge(): Bridge {
   });
   const emit = (event: string, payload: unknown) => handlers.get(event)?.forEach((h) => h(payload));
   setInterval(() => emit("now-playing", snapshot()), 500);
+  // A made-up spectrum for the visualizer: a beat on the lows, drifting mids.
+  setInterval(() => {
+    if (!playing) return;
+    const t = position();
+    const beat = Math.pow(Math.max(0, Math.cos((t * Math.PI * 2 * 118) / 60)), 6);
+    const bands = Array.from({ length: 48 }, (_, i) => {
+      const x = i / 47;
+      const body = 0.75 - x * 0.45 + 0.18 * Math.sin(t * 2.1 + i * 0.45) + 0.1 * Math.sin(t * 5.3 + i * 1.7);
+      return Math.round(255 * Math.min(1, Math.max(0, body + beat * (1 - x) * 0.35)));
+    });
+    emit("spectrum", bands);
+  }, 16);
 
   const artwork = params.get("noart") === "1" ? null : demoArtwork();
   const state = (): AppState => ({

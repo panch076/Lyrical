@@ -1,4 +1,5 @@
 mod artwork;
+mod audio;
 mod lyrics;
 mod media;
 mod settings;
@@ -58,6 +59,10 @@ struct AppState {
     settings_path: PathBuf,
     tray: Mutex<Option<TrayItems>>,
     fullscreen_opening: AtomicBool,
+    /// The zoom the floating window was last sized for, to resize it in proportion.
+    floating_zoom: Mutex<f64>,
+    /// Audio capture for the full-screen visualizer, while it's showing.
+    visualizer: Mutex<Option<audio::Visualizer>>,
 }
 
 fn platform() -> &'static str {
@@ -155,9 +160,10 @@ fn floating_window(app: &AppHandle) -> Option<WebviewWindow> {
     }
     let settings = app.state::<AppState>().settings.lock().unwrap().clone();
     let (min_w, min_h) = settings.floating_min_size();
+    let zoom = settings.floating_zoom;
     let window = WebviewWindowBuilder::new(app, FLOATING, WebviewUrl::App("floating.html".into()))
         .title("Lyrical")
-        .inner_size(640.0, min_h.max(176.0))
+        .inner_size(640.0 * zoom, min_h.max(176.0 * zoom))
         .min_inner_size(min_w, min_h)
         .decorations(false)
         .transparent(true)
@@ -170,6 +176,8 @@ fn floating_window(app: &AppHandle) -> Option<WebviewWindow> {
         .build()
         .ok()?;
     position_default(&window);
+    let _ = window.set_zoom(zoom);
+    *app.state::<AppState>().floating_zoom.lock().unwrap() = zoom;
     apply_settings(app, &settings);
     Some(window)
 }
@@ -207,21 +215,50 @@ fn set_floating(app: &AppHandle, visible: bool) {
 }
 
 fn apply_settings(app: &AppHandle, settings: &Settings) {
-    if let Some(items) = app.state::<AppState>().tray.lock().unwrap().as_ref() {
+    let state = app.state::<AppState>();
+    if let Some(items) = state.tray.lock().unwrap().as_ref() {
         let _ = items.click_through.set_checked(settings.click_through);
         let _ = items.floating.set_checked(settings.floating_visible);
     }
+    if let Some(window) = app.get_webview_window(FULLSCREEN) {
+        let _ = window.set_zoom(settings.fullscreen_zoom);
+    }
+    sync_visualizer(app, app.get_webview_window(FULLSCREEN).is_some());
+
     let Some(window) = app.get_webview_window(FLOATING) else { return };
     let _ = window.set_ignore_cursor_events(settings.click_through);
     let (min_w, min_h) = settings.floating_min_size();
     let _ = window.set_min_size(Some(LogicalSize::new(min_w, min_h)));
+    // Zooming scales the whole box: the page via the webview's zoom, and the
+    // window by the same factor so the layout inside stays the same.
+    let ratio = {
+        let mut applied = state.floating_zoom.lock().unwrap();
+        let ratio = settings.floating_zoom / *applied;
+        *applied = settings.floating_zoom;
+        ratio
+    };
     if let (Ok(size), Ok(scale)) = (window.inner_size(), window.scale_factor()) {
         let size = size.to_logical::<f64>(scale);
-        if size.width < min_w || size.height < min_h {
-            let _ = window.set_size(LogicalSize::new(size.width.max(min_w), size.height.max(min_h)));
+        let (width, height) = (size.width * ratio, size.height * ratio);
+        if (ratio - 1.0).abs() > 1e-6 || width < min_w || height < min_h {
+            let _ = window.set_size(LogicalSize::new(width.max(min_w), height.max(min_h)));
         }
     }
+    let _ = window.set_zoom(settings.floating_zoom);
     apply_glass(&window, &settings.glass);
+}
+
+/// Runs audio capture only while full screen is open with the visualizer on.
+fn sync_visualizer(app: &AppHandle, fullscreen_open: bool) {
+    let state = app.state::<AppState>();
+    let wanted = fullscreen_open && state.settings.lock().unwrap().visualizer;
+    let mut visualizer = state.visualizer.lock().unwrap();
+    if wanted && visualizer.is_none() {
+        *visualizer = Some(audio::start(app.clone(), FULLSCREEN));
+    } else if !wanted {
+        // Dropping it stops the capture thread.
+        *visualizer = None;
+    }
 }
 
 #[cfg(windows)]
@@ -309,9 +346,19 @@ fn show_or_build_fullscreen(app: &AppHandle) {
         builder = builder.position(position.x, position.y).inner_size(size.width, size.height);
     }
     if let Ok(window) = builder.build() {
+        let zoom = app.state::<AppState>().settings.lock().unwrap().fullscreen_zoom;
+        let _ = window.set_zoom(zoom);
+        // However the window goes away (Esc, Alt+F4), stop listening to audio.
+        let handle = app.clone();
+        window.on_window_event(move |event| {
+            if matches!(event, tauri::WindowEvent::Destroyed) {
+                sync_visualizer(&handle, false);
+            }
+        });
         let _ = window.set_fullscreen(true);
         let _ = window.show();
         let _ = window.set_focus();
+        sync_visualizer(app, true);
     }
     if let Some(floating) = app.get_webview_window(FLOATING) {
         let _ = floating.hide();
@@ -322,6 +369,7 @@ fn close_fullscreen(app: &AppHandle) {
     if let Some(window) = app.get_webview_window(FULLSCREEN) {
         let _ = window.destroy();
     }
+    sync_visualizer(app, false);
     let visible = app.state::<AppState>().settings.lock().unwrap().floating_visible;
     if visible {
         if let Some(floating) = floating_window(app) {
@@ -553,6 +601,8 @@ pub fn run() {
                 settings_path,
                 tray: Mutex::new(None),
                 fullscreen_opening: AtomicBool::new(false),
+                floating_zoom: Mutex::new(settings.floating_zoom),
+                visualizer: Mutex::new(None),
             });
 
             let handle = app.handle().clone();

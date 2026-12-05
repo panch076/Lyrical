@@ -379,3 +379,39 @@ body.plain-lyrics .column {
 body.idle .close {
   opacity: 0;
 }
+
+.viz-toggle {
+  position: fixed;
+  top: 28px;
+  right: 28px;
+  width: 40px;
+  height: 40px;
+  transition: opacity 0.6s, transform 0.2s var(--ease-spring), background-color 0.2s, color 0.2s;
+  color: rgb(255 255 255 / 0.55);
+}
+
+.viz-toggle[aria-pressed="true"] {
+  color: #fff;
+  background-color: rgb(255 255 255 / 0.24);
+}
+
+body.idle .viz-toggle {
+  opacity: 0;
+}
+
+/* MARK: Visualizer — under the controls, as wide as the artwork. */
+
+.viz {
+  display: block;
+  width: 100%;
+  height: clamp(44px, 6vh, 84px);
+  margin-top: 26px;
+  opacity: 1;
+  transition: opacity 0.5s ease, height 0.5s var(--ease-spring), margin 0.5s var(--ease-spring);
+}
+
+.viz.off {
+  opacity: 0;
+  height: 0;
+  margin-top: 0;
+}

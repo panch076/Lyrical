@@ -27,6 +27,23 @@
         <label class="row toggle"><span>Show previous and next lines</span><input type="checkbox" id="surroundingLines" /></label>
         <label class="row toggle"><span>Click-through (mouse passes through the box)</span><input type="checkbox" id="clickThrough" /></label>
         <label class="row toggle"><span>Show floating lyrics</span><input type="checkbox" id="floatingVisible" /></label>
+        <div class="row">
+          <label for="floatingZoom">Size</label>
+          <div class="slider"><span class="small">A</span><input type="range" id="floatingZoom" min="0.6" max="2" step="0.05" /><span class="large">A</span><output id="floatingZoomValue"></output></div>
+        </div>
+        <p class="hint">You can also hold Ctrl and scroll over the box, or press Ctrl + / Ctrl − (Ctrl 0 resets).</p>
+      </div>
+    </section>
+
+    <section class="group">
+      <h2>Full screen</h2>
+      <div class="card">
+        <label class="row toggle"><span>Show the visualizer under the controls</span><input type="checkbox" id="visualizer" /></label>
+        <div class="row">
+          <label for="fullscreenZoom">Size</label>
+          <div class="slider"><span class="small">A</span><input type="range" id="fullscreenZoom" min="0.6" max="1.6" step="0.05" /><span class="large">A</span><output id="fullscreenZoomValue"></output></div>
+        </div>
+        <p class="hint">In full screen, press V to show or hide the visualizer, and Ctrl + scroll or Ctrl + / − to change the size.</p>
       </div>
     </section>
 

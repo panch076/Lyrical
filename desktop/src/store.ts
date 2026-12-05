@@ -143,6 +143,11 @@ class Store {
     void this.api.invoke("update_settings", { patch });
   }
 
+  /** Listens to an event sent straight from the core, such as the visualizer's levels. */
+  listen(event: string, handler: (payload: unknown) => void): Promise<void> {
+    return this.api.on(event, handler);
+  }
+
   invoke<T = void>(command: string, args?: Record<string, unknown>): Promise<T> {
     return this.api.invoke<T>(command, args);
   }

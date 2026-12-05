@@ -35,6 +35,7 @@
           <button class="glass glass-button large" id="play" title="Play/Pause (Space)"></button>
           <button class="glass glass-button small" id="next" title="Next"></button>
         </div>
+        <canvas class="viz off" id="viz" aria-hidden="true"></canvas>
         <p class="empty" id="empty"></p>
       </section>
 
@@ -45,6 +46,7 @@
     </main>
 
     <button class="glass glass-button close" id="close" title="Exit Full Screen (Esc)"></button>
+    <button class="glass glass-button viz-toggle" id="vizToggle" title="Visualizer (V)" aria-pressed="false"></button>
     <script type="module" src="/src/fullscreen.ts"></script>
   </body>
 </html>

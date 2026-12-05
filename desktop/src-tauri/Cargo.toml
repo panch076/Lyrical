@@ -24,6 +24,8 @@ tokio = { version = "1", features = ["time"] }
 base64 = "0.22"
 regex = "1"
 url = "2"
+cpal = "0.16"
+realfft = "3"
 
 [target.'cfg(windows)'.dependencies]
 window-vibrancy = "0.6"

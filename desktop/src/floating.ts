@@ -4,6 +4,7 @@ import { activeIndex, clearSungProgress, renderSungText, setSungProgress, sweepP
 import { accent, extractPalette, loadImage, rgb } from "./palette";
 import { store } from "./store";
 import type { Line } from "./types";
+import { enableZoom } from "./zoom";
 
 const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
 
@@ -224,6 +225,7 @@ new ResizeObserver(() => {
 
 await store.init();
 store.on("settings", applySettings);
+enableZoom("floatingZoom");
 store.on("track", () => {
   applyTrack();
   void applyArtwork();

@@ -14,7 +14,16 @@ pub struct Settings {
     pub sync_offset: f64,
     pub click_through: bool,
     pub floating_visible: bool,
+    /// Size of the whole floating box (1 = normal).
+    pub floating_zoom: f64,
+    /// Size of everything in full screen (1 = normal).
+    pub fullscreen_zoom: f64,
+    /// Audio visualizer under the controls in full screen.
+    pub visualizer: bool,
 }
+
+pub const FLOATING_ZOOM: (f64, f64) = (0.6, 2.0);
+pub const FULLSCREEN_ZOOM: (f64, f64) = (0.6, 1.6);
 
 impl Default for Settings {
     fn default() -> Self {
@@ -27,6 +36,9 @@ impl Default for Settings {
             sync_offset: 0.0,
             click_through: false,
             floating_visible: true,
+            floating_zoom: 1.0,
+            fullscreen_zoom: 1.0,
+            visualizer: true,
         }
     }
 }
@@ -40,9 +52,15 @@ impl Settings {
         if settings.glass == "acrylic" && !cfg!(windows) {
             settings.glass = "frosted".into();
         }
-        settings.font_scale = settings.font_scale.clamp(0.7, 1.8);
-        settings.sync_offset = settings.sync_offset.clamp(-5.0, 5.0);
+        settings.clamp();
         settings
+    }
+
+    fn clamp(&mut self) {
+        self.font_scale = self.font_scale.clamp(0.7, 1.8);
+        self.sync_offset = self.sync_offset.clamp(-5.0, 5.0);
+        self.floating_zoom = self.floating_zoom.clamp(FLOATING_ZOOM.0, FLOATING_ZOOM.1);
+        self.fullscreen_zoom = self.fullscreen_zoom.clamp(FULLSCREEN_ZOOM.0, FULLSCREEN_ZOOM.1);
     }
 
     pub fn save(&self, path: &PathBuf) {
@@ -63,17 +81,18 @@ impl Settings {
             }
         }
         let mut merged: Settings = serde_json::from_value(value).unwrap_or_else(|_| self.clone());
-        merged.font_scale = merged.font_scale.clamp(0.7, 1.8);
-        merged.sync_offset = merged.sync_offset.clamp(-5.0, 5.0);
+        merged.clamp();
         merged
     }
 
-    /// Smallest floating window that still fits the header and lyric rows.
+    /// Smallest floating window that still fits the header and lyric rows,
+    /// in logical pixels at the current zoom.
     pub fn floating_min_size(&self) -> (f64, f64) {
         let row = (32.0 * self.font_scale).round();
         let rows = if self.surrounding_lines { 3.0 } else { 1.0 };
         let content: f64 = 16.0 + 6.0 + row * rows;
         let height = content.max(if self.show_artwork { 62.0 } else { 0.0 }) + (16.0 + 8.0) * 2.0;
-        (if self.show_artwork { 460.0 } else { 380.0 }, height.ceil())
+        let width = if self.show_artwork { 460.0 } else { 380.0 };
+        ((width * self.floating_zoom).ceil(), (height * self.floating_zoom).ceil())
     }
 }

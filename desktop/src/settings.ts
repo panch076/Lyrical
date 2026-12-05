@@ -4,8 +4,9 @@ import type { GlassStyle, Settings } from "./types";
 
 const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
 
-type BooleanKey = "showArtwork" | "surroundingLines" | "clickThrough" | "floatingVisible" | "sweep";
-const toggles: BooleanKey[] = ["showArtwork", "surroundingLines", "clickThrough", "floatingVisible", "sweep"];
+type BooleanKey = "showArtwork" | "surroundingLines" | "clickThrough" | "floatingVisible" | "sweep" | "visualizer";
+const toggles: BooleanKey[] = ["showArtwork", "surroundingLines", "clickThrough", "floatingVisible", "sweep", "visualizer"];
+const zooms = ["floatingZoom", "fullscreenZoom"] as const;
 
 const glassOptions: { value: GlassStyle; label: string }[] = [
   { value: "acrylic", label: "Acrylic" },
@@ -17,6 +18,10 @@ const glassOptions: { value: GlassStyle; label: string }[] = [
 function render(settings: Settings): void {
   for (const key of toggles) $<HTMLInputElement>(key).checked = settings[key];
   $<HTMLInputElement>("fontScale").value = String(settings.fontScale);
+  for (const key of zooms) {
+    $<HTMLInputElement>(key).value = String(settings[key]);
+    $(`${key}Value`).textContent = `${Math.round(settings[key] * 100)}%`;
+  }
   $<HTMLInputElement>("syncOffset").value = String(settings.syncOffset);
   $("syncValue").textContent = `${settings.syncOffset >= 0 ? "+" : ""}${settings.syncOffset.toFixed(2)}s`;
   $<HTMLButtonElement>("syncReset").disabled = settings.syncOffset === 0;
@@ -51,6 +56,14 @@ for (const key of toggles) {
 $<HTMLInputElement>("fontScale").addEventListener("change", (e) =>
   store.updateSettings({ fontScale: Number((e.target as HTMLInputElement).value) }),
 );
+for (const key of zooms) {
+  $<HTMLInputElement>(key).addEventListener("change", (e) =>
+    store.updateSettings({ [key]: Number((e.target as HTMLInputElement).value) }),
+  );
+  $<HTMLInputElement>(key).addEventListener("input", (e) => {
+    $(`${key}Value`).textContent = `${Math.round(Number((e.target as HTMLInputElement).value) * 100)}%`;
+  });
+}
 $<HTMLInputElement>("syncOffset").addEventListener("input", (e) =>
   store.updateSettings({ syncOffset: Number((e.target as HTMLInputElement).value) }),
 );

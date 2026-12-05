@@ -128,3 +128,27 @@ button {
 .no-anim * {
   transition: none !important;
 }
+
+/* Size readout shown briefly while zooming (Ctrl + wheel, Ctrl + / −). */
+.zoom-hud {
+  position: fixed;
+  left: 50%;
+  top: 50%;
+  z-index: 10;
+  padding: 6px 14px;
+  border-radius: 999px;
+  font-size: 13px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  color: #fff;
+  background-color: rgb(20 20 26 / 0.55);
+  opacity: 0;
+  transform: translate(-50%, -50%) scale(0.92);
+  transition: opacity 0.25s, transform 0.3s var(--ease-spring);
+  pointer-events: none;
+}
+
+.zoom-hud.visible {
+  opacity: 1;
+  transform: translate(-50%, -50%);
+}

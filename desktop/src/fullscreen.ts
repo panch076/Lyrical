@@ -4,6 +4,8 @@ import { activeIndex, clearSungProgress, formatTime, renderSungText, setSungProg
 import { FALLBACK_PALETTE, extractPalette, loadImage, rgb, type RGB } from "./palette";
 import { store } from "./store";
 import type { Line } from "./types";
+import { Visualizer } from "./visualizer";
+import { enableZoom } from "./zoom";
 
 const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
 const body = document.body;
@@ -304,7 +306,17 @@ document.addEventListener("keydown", (event) => {
     store.playPause();
   } else if (event.key === "ArrowRight" && (event.ctrlKey || event.metaKey)) store.next();
   else if (event.key === "ArrowLeft" && (event.ctrlKey || event.metaKey)) store.previous();
+  else if (event.key.toLowerCase() === "v" && !event.ctrlKey && !event.metaKey) toggleVisualizer();
 });
+
+const visualizer = new Visualizer($<HTMLCanvasElement>("viz"));
+const vizToggle = $("vizToggle");
+vizToggle.innerHTML = icons.waveform;
+vizToggle.addEventListener("click", () => toggleVisualizer());
+
+function toggleVisualizer(): void {
+  store.updateSettings({ visualizer: !store.settings.visualizer });
+}
 
 $("close").addEventListener("click", close);
 $("previous").addEventListener("click", () => store.previous());
@@ -332,6 +344,8 @@ window.addEventListener("resize", () => {
 function applySettings(): void {
   body.style.setProperty("--scale", String(Math.min(Math.max(store.settings.fontScale, 0.8), 1.4)));
   column.classList.toggle("seekable", !!store.nowPlaying?.canSeek);
+  visualizer.setVisible(store.settings.visualizer);
+  vizToggle.setAttribute("aria-pressed", String(store.settings.visualizer));
   if (rowElements.length) requestAnimationFrame(() => layoutRows(focusPosition, false));
 }
 
@@ -347,6 +361,9 @@ store.on("playback", applyPlayback);
 store.on("artwork", () => void applyArtwork());
 store.on("lyrics", applyLyrics);
 store.on("settings", applySettings);
+void store.listen("spectrum", (levels) => visualizer.push(levels as number[]));
+void store.listen("spectrum-unavailable", () => visualizer.unavailable());
+enableZoom("fullscreenZoom");
 
 applyTrack();
 applyPlayback();

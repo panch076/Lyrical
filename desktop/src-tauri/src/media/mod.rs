@@ -87,6 +87,7 @@ pub fn friendly_source(raw: &str) -> String {
     let lower = raw.to_lowercase();
     let known = [
         ("spotify", "Spotify"),
+        ("kaset", "Kaset"),
         ("applemusic", "Apple Music"),
         ("chrome", "Chrome"),
         ("chromium", "Chromium"),
