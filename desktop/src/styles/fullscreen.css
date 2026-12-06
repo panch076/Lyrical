@@ -102,6 +102,12 @@ body.no-lyrics .lyrics {
     translate 0.45s var(--ease-spring);
 }
 
+/* The placeholder colour only shows without artwork; under artwork it can
+   show through as specks at the rounded edges, especially on phones. */
+.art-frame:has(.art[src]) {
+  background: none;
+}
+
 body.paused .art-frame {
   transform: scale(0.88);
 }
@@ -195,7 +201,8 @@ h2 {
 }
 
 .fill {
-  width: 0;
+  right: 0;
+  clip-path: inset(0 100% 0 0 round 999px);
   background: rgb(255 255 255 / 0.75);
 }
 
@@ -545,4 +552,17 @@ body.web.disconnected::after {
   font-size: 14px;
   font-weight: 600;
   color: rgb(255 255 255 / 0.85);
+}
+
+/* Phones and TVs: frosted glass and blurred lines are redrawn every frame
+   over the moving background, which costs more than these devices have.
+   The background is already a blur, so plain tints look nearly the same. */
+body.web .glass {
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+  background-color: rgb(255 255 255 / 0.16);
+}
+
+body.web .line {
+  filter: none;
 }

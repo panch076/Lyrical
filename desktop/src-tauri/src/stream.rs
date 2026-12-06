@@ -27,7 +27,13 @@ const CSP: &str = "default-src 'self'; img-src 'self' data: blob:; style-src 'se
 #[derive(Default)]
 pub struct Stream {
     server: Mutex<Option<Server>>,
-    viewers: Mutex<Vec<SyncSender<Arc<str>>>>,
+    viewers: Mutex<Vec<Viewer>>,
+}
+
+struct Viewer {
+    sender: SyncSender<Arc<str>>,
+    /// Only browsers showing the visualizer get its ~60 updates a second.
+    spectrum: bool,
 }
 
 struct Server {
@@ -54,11 +60,20 @@ impl Stream {
             return;
         }
         let Ok(data) = serde_json::to_string(payload) else { return };
-        let message: Arc<str> = format!("event: {event}\ndata: {data}\n\n").into();
+        // Playback positions are stamped with this computer's clock; sending the
+        // clock alongside lets each browser correct for its own being off.
+        let clock = if event == "now-playing" { format!("event: clock\ndata: {}\n\n", now_ms()) } else { String::new() };
+        let message: Arc<str> = format!("{clock}event: {event}\ndata: {data}\n\n").into();
+        let spectrum = event.starts_with("spectrum");
         let before = viewers.len();
-        viewers.retain(|viewer| match viewer.try_send(message.clone()) {
-            Ok(()) => true,
-            Err(TrySendError::Full(_) | TrySendError::Disconnected(_)) => false,
+        viewers.retain(|viewer| {
+            if spectrum && !viewer.spectrum {
+                return true;
+            }
+            match viewer.sender.try_send(message.clone()) {
+                Ok(()) => true,
+                Err(TrySendError::Full(_) | TrySendError::Disconnected(_)) => false,
+            }
         });
         let changed = viewers.len() != before;
         drop(viewers);
@@ -69,6 +84,11 @@ impl Stream {
 
     pub fn viewer_count(&self) -> usize {
         self.viewers.lock().unwrap().len()
+    }
+
+    /// Browsers that want the visualizer's levels (audio is captured for them).
+    pub fn spectrum_viewers(&self) -> usize {
+        self.viewers.lock().unwrap().iter().filter(|v| v.spectrum).count()
     }
 
     pub fn info(&self) -> StreamInfo {
@@ -137,6 +157,7 @@ fn spawn_server(app: AppHandle, listener: TcpListener, stop: Arc<AtomicBool>) {
 struct Request {
     method: String,
     path: String,
+    query: String,
     json: bool,
     body: Vec<u8>,
 }
@@ -148,7 +169,9 @@ fn read_request(connection: &TcpStream) -> std::io::Result<Request> {
     let mut parts = line.split_whitespace();
     let method = parts.next().unwrap_or_default().to_string();
     let target = parts.next().unwrap_or("/");
-    let path = target.split(['?', '#']).next().unwrap_or("/").to_string();
+    let target = target.split('#').next().unwrap_or("/");
+    let (path, query) = target.split_once('?').unwrap_or((target, ""));
+    let (path, query) = (path.to_string(), query.to_string());
     let (mut length, mut json) = (0usize, false);
     loop {
         let mut header = String::new();
@@ -170,7 +193,7 @@ fn read_request(connection: &TcpStream) -> std::io::Result<Request> {
     }
     let mut body = vec![0; length.min(4096)];
     reader.read_exact(&mut body)?;
-    Ok(Request { method, path, json, body })
+    Ok(Request { method, path, query, json, body })
 }
 
 fn handle(app: &AppHandle, mut connection: TcpStream, stop: &AtomicBool) -> std::io::Result<()> {
@@ -182,7 +205,10 @@ fn handle(app: &AppHandle, mut connection: TcpStream, stop: &AtomicBool) -> std:
             let body = serde_json::to_vec(&crate::state_payload(app)).unwrap_or_default();
             respond(&mut connection, "200 OK", "application/json", &body)
         }
-        ("GET", "/api/events") => events(app, connection, stop),
+        ("GET", "/api/events") => {
+            let spectrum = request.query.split('&').any(|pair| pair == "spectrum=1");
+            events(app, connection, stop, spectrum)
+        }
         ("POST", "/api/command") => {
             #[derive(Deserialize)]
             struct Body {
@@ -238,15 +264,17 @@ fn respond(connection: &mut TcpStream, status: &str, content_type: &str, body: &
 }
 
 /// Holds the connection open and forwards events until the browser leaves.
-fn events(app: &AppHandle, mut connection: TcpStream, stop: &AtomicBool) -> std::io::Result<()> {
+fn events(app: &AppHandle, mut connection: TcpStream, stop: &AtomicBool, spectrum: bool) -> std::io::Result<()> {
     connection.set_nodelay(true)?;
-    connection.write_all(
-        b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-store\r\nConnection: keep-alive\r\n\r\n\
-          retry: 2000\n\n",
+    write!(
+        connection,
+        "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-store\r\nConnection: keep-alive\r\n\r\n\
+         retry: 2000\n\nevent: clock\ndata: {}\n\n",
+        now_ms()
     )?;
     let (sender, receiver) = sync_channel::<Arc<str>>(BACKLOG);
     let stream = app.state::<Stream>();
-    stream.viewers.lock().unwrap().push(sender);
+    stream.viewers.lock().unwrap().push(Viewer { sender, spectrum });
     viewers_changed(app);
     loop {
         match receiver.recv_timeout(Duration::from_secs(15)) {
@@ -261,6 +289,13 @@ fn events(app: &AppHandle, mut connection: TcpStream, stop: &AtomicBool) -> std:
         }
     }
     Ok(())
+}
+
+fn now_ms() -> f64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs_f64() * 1000.0)
+        .unwrap_or(0.0)
 }
 
 /// This computer's address on the local network. Connecting a UDP socket

@@ -276,7 +276,7 @@ fn apply_settings(app: &AppHandle, settings: &Settings) {
 fn sync_visualizer(app: &AppHandle, fullscreen_open: bool) {
     let state = app.state::<AppState>();
     let wanted = (fullscreen_open && state.settings.lock().unwrap().visualizer)
-        || app.state::<stream::Stream>().viewer_count() > 0;
+        || app.state::<stream::Stream>().spectrum_viewers() > 0;
     let mut visualizer = state.visualizer.lock().unwrap();
     if wanted && visualizer.is_none() {
         *visualizer = Some(audio::start(app.clone(), FULLSCREEN));

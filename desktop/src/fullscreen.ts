@@ -3,6 +3,7 @@ import { icons } from "./icons";
 import { activeIndex, clearSungProgress, formatTime, renderSungText, setSungProgress, sweepProgress } from "./lyrics";
 import { FALLBACK_PALETTE, extractPalette, loadImage, rgb, type RGB } from "./palette";
 import { inBrowser } from "./bridge";
+import { streamSpectrum } from "./web";
 import { store } from "./store";
 import type { Line } from "./types";
 import { Visualizer } from "./visualizer";
@@ -130,6 +131,7 @@ function updateEmpty(): void {
   $("empty").textContent = text;
   const hasLyrics = current?.state === "synced" || current?.state === "plain";
   body.classList.toggle("no-lyrics", !hasLyrics);
+  syncSpectrum();
   body.classList.toggle("plain-lyrics", current?.state === "plain");
 }
 
@@ -225,6 +227,10 @@ function layoutRows(position: number, animate: boolean): void {
 
 let activeLineIndex = -1;
 
+function setText(element: HTMLElement, text: string): void {
+  if (element.textContent !== text) element.textContent = text;
+}
+
 function frame(): void {
   const np = store.nowPlaying;
   const now = performance.now();
@@ -233,10 +239,12 @@ function frame(): void {
   const duration = np?.duration ?? 0;
   const time = store.time(now);
   const fraction = dragFraction ?? (duration > 0 ? Math.min(time / duration, 1) : 0);
-  fill.style.width = `${fraction * 100}%`;
+  // A clip and unchanged text don't make the browser lay out the page
+  // again every frame, which phones notice.
+  fill.style.clipPath = `inset(0 ${((1 - fraction) * 100).toFixed(3)}% 0 0 round 999px)`;
   const shown = duration > 0 ? fraction * duration : time;
-  elapsed.textContent = formatTime(shown);
-  remaining.textContent = duration > 0 ? `-${formatTime(duration - shown)}` : "";
+  setText(elapsed, formatTime(shown));
+  setText(remaining, duration > 0 ? `-${formatTime(duration - shown)}` : "");
 
   // Lyrics
   if (lines.length) {
@@ -505,7 +513,13 @@ document.addEventListener(
 );
 wake();
 
+/** In a browser, only take the visualizer's levels while it's showing. */
+function syncSpectrum(): void {
+  if (inBrowser) streamSpectrum(store.settings.visualizer && getComputedStyle($("viz")).display !== "none");
+}
+
 window.addEventListener("resize", () => {
+  syncSpectrum();
   if (rowElements.length) layoutRows(focusPosition, false);
 });
 
@@ -515,6 +529,7 @@ function applySettings(): void {
   body.style.setProperty("--scale", String(Math.min(Math.max(store.settings.fontScale, 0.8), 1.4) * zoom));
   column.classList.toggle("seekable", !!store.nowPlaying?.canSeek);
   visualizer.setVisible(store.settings.visualizer);
+  syncSpectrum();
   vizToggle.setAttribute("aria-pressed", String(store.settings.visualizer));
   if (rowElements.length) requestAnimationFrame(() => layoutRows(focusPosition, false));
 }
