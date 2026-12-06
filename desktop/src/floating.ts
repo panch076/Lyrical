@@ -3,8 +3,9 @@ import { icons } from "./icons";
 import { activeIndex, clearSungProgress, renderSungText, setSungProgress, sweepProgress } from "./lyrics";
 import { accent, extractPalette, loadImage, rgb } from "./palette";
 import { store } from "./store";
+import { fingerCount, isFinger, setupTouch } from "./touch";
 import type { Line } from "./types";
-import { enableZoom } from "./zoom";
+import { enableZoom, pinching } from "./zoom";
 
 const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
 
@@ -191,16 +192,84 @@ function frame(): void {
 
 // MARK: Interaction
 
-panel.addEventListener("mousedown", (event) => {
-  if (event.button !== 0) return;
+setupTouch();
+
+panel.addEventListener("pointerdown", (event) => {
   const target = event.target as HTMLElement;
   if (target.closest("button, .grip")) return;
-  store.startDragging();
+  if (isFinger(event)) followFinger(event, "move");
+  else if (event.button === 0) store.startDragging();
 });
 
-$("grip").addEventListener("mousedown", (event) => {
+$("grip").addEventListener("pointerdown", (event) => {
   event.preventDefault();
-  store.startResizing();
+  event.stopPropagation();
+  if (isFinger(event)) followFinger(event, "resize");
+  else store.startResizing();
+});
+
+/** Finger slop before a touch counts as a drag rather than a tap. */
+const SLOP = 8;
+
+/**
+ * Moves or resizes the window with a finger. The system drag only follows the
+ * mouse, so the window is positioned by hand, once per frame. A touch that
+ * doesn't travel is a tap, which shows or hides the controls.
+ */
+function followFinger(start: PointerEvent, mode: "move" | "resize"): void {
+  const id = start.pointerId;
+  const frame = store.windowFrame();
+  let dx = 0;
+  let dy = 0;
+  let moving = mode === "resize";
+  let queued = 0;
+  if (moving) reveal(true);
+
+  const apply = async () => {
+    queued = 0;
+    const f = await frame;
+    if (mode === "move") store.setWindowPosition(f.x + dx, f.y + dy);
+    else store.setWindowSize(f.width + dx, f.height + dy);
+  };
+  const move = (event: PointerEvent) => {
+    if (event.pointerId !== id) return;
+    // A second finger turns this into a pinch (handled by zoom.ts).
+    if (fingerCount() > 1 || pinching()) return finish(event, true);
+    // Screen coordinates stay put while the window moves under the finger.
+    // They're in display units (not affected by the box's zoom); the window
+    // is placed in physical pixels.
+    const scale = devicePixelRatio / store.settings.floatingZoom;
+    const sx = event.screenX - start.screenX;
+    const sy = event.screenY - start.screenY;
+    if (!moving && Math.hypot(sx, sy) < SLOP) return;
+    dx = sx * scale;
+    dy = sy * scale;
+    moving = true;
+    queued ||= requestAnimationFrame(() => void apply());
+  };
+  const finish = (event: PointerEvent, cancelled = event.type === "pointercancel") => {
+    if (event.pointerId !== id) return;
+    panel.removeEventListener("pointermove", move);
+    panel.removeEventListener("pointerup", finish);
+    panel.removeEventListener("pointercancel", finish);
+    if (!moving && !cancelled && !pinching()) reveal(!document.body.classList.contains("revealed"));
+    else if (mode === "resize") reveal(true);
+  };
+  panel.setPointerCapture(id);
+  panel.addEventListener("pointermove", move);
+  panel.addEventListener("pointerup", finish);
+  panel.addEventListener("pointercancel", finish);
+}
+
+// On a touchscreen there is no hover: a tap shows the controls for a while.
+let revealTimer = 0;
+function reveal(show: boolean): void {
+  document.body.classList.toggle("revealed", show);
+  clearTimeout(revealTimer);
+  if (show) revealTimer = window.setTimeout(() => document.body.classList.remove("revealed"), 4000);
+}
+$("controls").addEventListener("pointerdown", (event) => {
+  if (isFinger(event)) reveal(true);
 });
 
 playButton.addEventListener("click", () => store.playPause());

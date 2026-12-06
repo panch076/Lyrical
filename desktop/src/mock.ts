@@ -144,5 +144,8 @@ export function mockBridge(): Bridge {
     },
     startDragging: () => {},
     startResizing: () => {},
+    windowFrame: async () => ({ x: 0, y: 0, width: innerWidth, height: innerHeight }),
+    setWindowPosition: () => {},
+    setWindowSize: () => {},
   };
 }

@@ -159,6 +159,18 @@ class Store {
   startResizing(): void {
     this.api.startResizing();
   }
+
+  windowFrame() {
+    return this.api.windowFrame();
+  }
+
+  setWindowPosition(x: number, y: number): void {
+    this.api.setWindowPosition(x, y);
+  }
+
+  setWindowSize(width: number, height: number): void {
+    this.api.setWindowSize(width, height);
+  }
 }
 
 export const store = new Store();

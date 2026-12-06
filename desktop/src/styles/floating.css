@@ -258,7 +258,8 @@ body.has-message .roller {
   pointer-events: none;
 }
 
-.panel:hover .controls {
+body:not(.touch) .panel:hover .controls,
+body.revealed .controls {
   opacity: 1;
   transform: none;
   pointer-events: auto;
@@ -286,6 +287,31 @@ body.has-message .roller {
     linear-gradient(135deg, transparent 55%, rgb(255 255 255 / 0.45) 55% 62%, transparent 62% 72%, rgb(255 255 255 / 0.45) 72% 79%, transparent 79%);
 }
 
-.panel:hover .grip {
+body:not(.touch) .panel:hover .grip,
+body.revealed .grip {
   opacity: 1;
+}
+
+/* Touchscreens: no browser panning or pinch-zoom (pinch resizes the box
+   instead), and bigger targets for fingers. */
+html,
+body {
+  touch-action: none;
+}
+
+@media (any-pointer: coarse) {
+  .controls .glass-button {
+    width: 30px;
+    height: 30px;
+  }
+
+  .grip {
+    width: 28px;
+    height: 28px;
+    right: 0;
+    bottom: 0;
+    background-size: 16px 16px;
+    background-position: right 4px bottom 4px;
+    background-repeat: no-repeat;
+  }
 }

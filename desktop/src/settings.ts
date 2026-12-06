@@ -1,5 +1,8 @@
 import "@fontsource-variable/inter";
 import { store } from "./store";
+import { setupTouch } from "./touch";
+
+setupTouch();
 import type { GlassStyle, Settings } from "./types";
 
 const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;

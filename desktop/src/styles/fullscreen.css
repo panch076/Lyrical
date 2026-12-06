@@ -97,7 +97,9 @@ body.no-lyrics .lyrics {
   box-shadow: 0 24px 60px rgb(0 0 0 / 0.45);
   outline: 0.5px solid rgb(255 255 255 / 0.12);
   outline-offset: -0.5px;
-  transition: transform 0.55s cubic-bezier(0.34, 1.4, 0.64, 1);
+  transition:
+    transform 0.55s cubic-bezier(0.34, 1.4, 0.64, 1),
+    translate 0.45s var(--ease-spring);
 }
 
 body.paused .art-frame {
@@ -321,7 +323,7 @@ h2 {
   opacity: 1;
 }
 
-.seekable .line:hover {
+body:not(.touch) .seekable .line:hover {
   background-color: rgb(255 255 255 / 0.1);
   filter: none;
   cursor: pointer;
@@ -378,6 +380,7 @@ body.plain-lyrics .column {
 
 body.idle .close {
   opacity: 0;
+  pointer-events: none;
 }
 
 .viz-toggle {
@@ -397,6 +400,7 @@ body.idle .close {
 
 body.idle .viz-toggle {
   opacity: 0;
+  pointer-events: none;
 }
 
 /* MARK: Visualizer — under the controls, as wide as the artwork. */
@@ -414,4 +418,20 @@ body.idle .viz-toggle {
   opacity: 0;
   height: 0;
   margin-top: 0;
+}
+
+/* MARK: Touch — gestures are handled in script: swipe the lyrics, swipe the
+   artwork, pinch to resize. */
+
+html,
+body {
+  touch-action: none;
+}
+
+@media (any-pointer: coarse) {
+  /* A taller hit area for the seek bar without moving anything. */
+  .bar {
+    height: 32px;
+    margin-block: -9px;
+  }
 }

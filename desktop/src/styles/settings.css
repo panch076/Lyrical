@@ -12,6 +12,8 @@ body {
     #16161c;
   font-size: 14px;
   overflow-y: auto;
+  /* Scroll with a finger, but no page pinch-zoom. */
+  touch-action: pan-y;
 }
 
 .hero {

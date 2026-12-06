@@ -5,7 +5,8 @@ import { FALLBACK_PALETTE, extractPalette, loadImage, rgb, type RGB } from "./pa
 import { store } from "./store";
 import type { Line } from "./types";
 import { Visualizer } from "./visualizer";
-import { enableZoom } from "./zoom";
+import { fingerCount, isFinger, setupTouch } from "./touch";
+import { enableZoom, pinching } from "./zoom";
 
 const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
 const body = document.body;
@@ -256,6 +257,8 @@ function frame(): void {
 
 // MARK: Interaction
 
+setupTouch();
+
 let dragFraction: number | null = null;
 
 bar.addEventListener("pointerdown", (event) => {
@@ -268,34 +271,161 @@ bar.addEventListener("pointerdown", (event) => {
   };
   update(event);
   const move = (e: PointerEvent) => update(e);
-  const up = () => {
+  const end = (e: PointerEvent) => {
     bar.removeEventListener("pointermove", move);
+    bar.removeEventListener("pointerup", end);
+    bar.removeEventListener("pointercancel", end);
     bar.classList.remove("dragging");
-    if (dragFraction !== null && store.nowPlaying?.duration) store.seek(dragFraction * store.nowPlaying.duration);
+    if (e.type === "pointerup" && dragFraction !== null && store.nowPlaying?.duration) {
+      store.seek(dragFraction * store.nowPlaying.duration);
+    }
     dragFraction = null;
   };
   bar.addEventListener("pointermove", move);
-  bar.addEventListener("pointerup", up, { once: true });
+  bar.addEventListener("pointerup", end);
+  bar.addEventListener("pointercancel", end);
 });
 
-// Scrolling the lyrics pauses the auto-follow briefly, like Apple Music.
+/** Scrolls the lyrics by hand; auto-follow resumes after a pause, like Apple Music. */
+function scrollLyrics(delta: number): void {
+  if (!rowElements.length) return;
+  userShift -= delta;
+  column.classList.add("scrolling");
+  layoutRows(focusPosition, false);
+  clearTimeout(scrollTimer);
+  scrollTimer = window.setTimeout(() => {
+    userShift = 0;
+    column.classList.remove("scrolling");
+    layoutRows(focusPosition, true);
+  }, 2500);
+}
+
 lyricsPane.addEventListener(
   "wheel",
   (event) => {
     if (!rowElements.length) return;
     event.preventDefault();
-    userShift -= event.deltaY;
-    column.classList.add("scrolling");
-    layoutRows(focusPosition, false);
-    clearTimeout(scrollTimer);
-    scrollTimer = window.setTimeout(() => {
-      userShift = 0;
-      column.classList.remove("scrolling");
-      layoutRows(focusPosition, true);
-    }, 2500);
+    cancelAnimationFrame(glide);
+    scrollLyrics(event.deltaY);
   },
   { passive: false },
 );
+
+// MARK: Touch
+
+/** Finger slop before a touch counts as a swipe rather than a tap. */
+const SLOP = 8;
+let glide = 0;
+let lastSwipe = 0;
+
+// Swipe the lyrics up and down; a flick keeps them gliding.
+lyricsPane.addEventListener("pointerdown", (start) => {
+  if (!isFinger(start) || fingerCount() > 1) return;
+  cancelAnimationFrame(glide);
+  const id = start.pointerId;
+  let moving = false;
+  let lastY = start.clientY;
+  let lastTime = start.timeStamp;
+  let velocity = 0; // px per ms, positive = finger moving down
+
+  const move = (event: PointerEvent) => {
+    if (event.pointerId !== id) return;
+    if (fingerCount() > 1 || pinching()) return end(event);
+    if (!moving) {
+      if (Math.abs(event.clientY - start.clientY) < SLOP) return;
+      moving = true;
+      lyricsPane.setPointerCapture(id);
+      lastY = event.clientY;
+      lastTime = event.timeStamp;
+      return;
+    }
+    const dy = event.clientY - lastY;
+    const dt = Math.max(event.timeStamp - lastTime, 1);
+    velocity = 0.8 * (dy / dt) + 0.2 * velocity;
+    lastY = event.clientY;
+    lastTime = event.timeStamp;
+    scrollLyrics(-dy);
+  };
+  const end = (event: PointerEvent) => {
+    if (event.pointerId !== id) return;
+    lyricsPane.removeEventListener("pointermove", move);
+    lyricsPane.removeEventListener("pointerup", end);
+    lyricsPane.removeEventListener("pointercancel", end);
+    if (!moving) return;
+    lastSwipe = performance.now();
+    // Held still before lifting: no flick.
+    if (event.type === "pointerup" && event.timeStamp - lastTime < 80) glideFrom(velocity);
+  };
+  lyricsPane.addEventListener("pointermove", move);
+  lyricsPane.addEventListener("pointerup", end);
+  lyricsPane.addEventListener("pointercancel", end);
+});
+
+function glideFrom(velocity: number): void {
+  let last = performance.now();
+  const step = (now: number) => {
+    const dt = now - last;
+    last = now;
+    velocity *= Math.exp(-dt / 325);
+    if (Math.abs(velocity) < 0.03) return;
+    scrollLyrics(-velocity * dt);
+    glide = requestAnimationFrame(step);
+  };
+  glide = requestAnimationFrame(step);
+}
+
+// A swipe that ends over a line isn't a tap on it.
+column.addEventListener(
+  "click",
+  (event) => {
+    if (performance.now() - lastSwipe < 350) event.stopPropagation();
+  },
+  true,
+);
+
+// Swipe the artwork sideways for the next or previous track, or down to leave
+// full screen. It follows the finger and springs back.
+const artFrame = $("art-frame");
+artFrame.addEventListener("pointerdown", (start) => {
+  if (!isFinger(start) || fingerCount() > 1) return;
+  const id = start.pointerId;
+  let axis: "x" | "y" | null = null;
+  let dx = 0;
+  let dy = 0;
+  const follow = (x: number, y: number) => {
+    artFrame.style.transition = "none";
+    artFrame.style.translate = `${x}px ${y}px`;
+  };
+  const move = (event: PointerEvent) => {
+    if (event.pointerId !== id) return;
+    if (fingerCount() > 1 || pinching()) return end(event);
+    dx = event.clientX - start.clientX;
+    dy = event.clientY - start.clientY;
+    if (!axis) {
+      if (Math.hypot(dx, dy) < SLOP) return;
+      axis = Math.abs(dx) > Math.abs(dy) ? "x" : "y";
+      artFrame.setPointerCapture(id);
+    }
+    if (axis === "x") follow(dx * 0.45, 0);
+    else follow(0, Math.max(dy, 0) * 0.45);
+  };
+  const end = (event: PointerEvent) => {
+    if (event.pointerId !== id) return;
+    artFrame.removeEventListener("pointermove", move);
+    artFrame.removeEventListener("pointerup", end);
+    artFrame.removeEventListener("pointercancel", end);
+    artFrame.style.transition = "";
+    artFrame.style.translate = "";
+    if (event.type !== "pointerup" || !axis) return;
+    const reach = artFrame.clientWidth * 0.18;
+    if (axis === "x" && dx < -reach) store.next();
+    else if (axis === "x" && dx > reach) store.previous();
+    else if (axis === "y" && dy > reach * 1.4) close();
+  };
+  artFrame.addEventListener("pointermove", move);
+  artFrame.addEventListener("pointerup", end);
+  artFrame.addEventListener("pointercancel", end);
+});
 
 const close = () => void store.invoke("hide_fullscreen");
 
@@ -327,14 +457,37 @@ $("close").innerHTML = icons.chevronDown;
 $("previous").innerHTML = icons.previous;
 $("next").innerHTML = icons.next;
 
-// Hide the close button and cursor after 3 s without movement.
+// Hide the close button and cursor after 3 s without movement or touch.
 let idleTimer = 0;
 const wake = () => {
   body.classList.remove("idle");
   clearTimeout(idleTimer);
   idleTimer = window.setTimeout(() => body.classList.add("idle"), 3000);
 };
-document.addEventListener("mousemove", wake);
+document.addEventListener("pointermove", (event) => {
+  if (event.pointerType !== "mouse" || event.movementX || event.movementY) wake();
+});
+// A tap while the controls are hidden only brings them back. Its click
+// arrives after they've reappeared under the finger, so it's dropped.
+let wokeAt = -Infinity;
+document.addEventListener(
+  "pointerdown",
+  (event) => {
+    if (body.classList.contains("idle")) wokeAt = event.timeStamp;
+    wake();
+  },
+  true,
+);
+document.addEventListener(
+  "click",
+  (event) => {
+    if (event.timeStamp - wokeAt < 800 && (event.target as Element).closest(".close, .viz-toggle")) {
+      event.stopPropagation();
+      event.preventDefault();
+    }
+  },
+  true,
+);
 wake();
 
 window.addEventListener("resize", () => {
