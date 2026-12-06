@@ -212,3 +212,52 @@ footer {
   font-size: 12px;
   color: rgb(255 255 255 / 0.4);
 }
+
+/* Stream to a browser */
+.row.share[hidden] {
+  display: none;
+}
+
+.row.share {
+  justify-content: flex-start;
+  gap: 18px;
+  padding-block: 14px;
+}
+
+.qr {
+  flex: none;
+  width: 128px;
+  height: 128px;
+  padding: 6px;
+  border-radius: 12px;
+  background: #fff;
+}
+
+.qr svg {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+.share-text {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
+  min-width: 0;
+}
+
+.share-text code {
+  font: 600 17px/1.3 ui-monospace, "Cascadia Mono", Consolas, monospace;
+  user-select: all;
+  overflow-wrap: anywhere;
+}
+
+.share-text span {
+  font-size: 13px;
+  color: rgb(255 255 255 / 0.6);
+}
+
+.share-text span.error {
+  color: #ff8a8a;
+}

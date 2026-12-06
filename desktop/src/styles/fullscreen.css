@@ -435,3 +435,114 @@ body {
     margin-block: -9px;
   }
 }
+
+/* MARK: Portrait — phones and tablets held upright (mostly the browser stream).
+   With lyrics, a compact now-playing header sits above them. */
+
+@media (max-aspect-ratio: 4/5) {
+  body {
+    --lyric-size: clamp(22px, 5.6vw, 44px);
+  }
+
+  .layout {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: auto minmax(0, 1fr);
+    gap: 3vh;
+    align-items: stretch;
+    padding: max(5vh, env(safe-area-inset-top)) 6vw max(3vh, env(safe-area-inset-bottom));
+  }
+
+  body.no-lyrics .layout {
+    grid-template-columns: minmax(0, min(82vw, 480px));
+    grid-template-rows: auto;
+    align-content: center;
+  }
+
+  body:not(.no-lyrics) .now {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr);
+    column-gap: 16px;
+    align-items: center;
+  }
+
+  body:not(.no-lyrics) .art-frame {
+    width: clamp(64px, 20vw, 128px);
+  }
+
+  body:not(.no-lyrics) .titles {
+    margin-top: 0;
+  }
+
+  body:not(.no-lyrics) h1 {
+    font-size: 19px;
+  }
+
+  body:not(.no-lyrics) h2 {
+    font-size: 16px;
+  }
+
+  body:not(.no-lyrics) .progress,
+  body:not(.no-lyrics) .transport,
+  body:not(.no-lyrics) .empty {
+    grid-column: 1 / -1;
+  }
+
+  body:not(.no-lyrics) .progress {
+    margin-top: 16px;
+  }
+
+  body:not(.no-lyrics) .transport {
+    margin-top: 8px;
+    gap: 22px;
+  }
+
+  body:not(.no-lyrics) .transport .small {
+    width: 46px;
+    height: 46px;
+  }
+
+  body:not(.no-lyrics) .transport .large {
+    width: 58px;
+    height: 58px;
+  }
+
+  /* No room for these above the lyrics. */
+  body:not(.no-lyrics) .badge,
+  body:not(.no-lyrics) .viz,
+  body:not(.no-lyrics) .viz-toggle {
+    display: none;
+  }
+
+  .lyrics {
+    -webkit-mask-image: linear-gradient(transparent, #000 8%, #000 82%, transparent);
+    mask-image: linear-gradient(transparent, #000 8%, #000 82%, transparent);
+  }
+
+  .close {
+    top: max(14px, env(safe-area-inset-top));
+    left: auto;
+    right: 14px;
+  }
+}
+
+/* MARK: Browser stream */
+
+.close[hidden] {
+  display: none;
+}
+
+body.web.disconnected::after {
+  content: "Reconnecting to Lyrical…";
+  position: fixed;
+  left: 50%;
+  bottom: max(20px, env(safe-area-inset-bottom));
+  translate: -50% 0;
+  padding: 8px 16px;
+  border-radius: 999px;
+  background: rgb(0 0 0 / 0.55);
+  -webkit-backdrop-filter: blur(20px);
+  backdrop-filter: blur(20px);
+  font-size: 14px;
+  font-weight: 600;
+  color: rgb(255 255 255 / 0.85);
+}

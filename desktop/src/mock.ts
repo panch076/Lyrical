@@ -73,6 +73,7 @@ export function mockBridge(): Bridge {
     floatingZoom: 1,
     fullscreenZoom: 1,
     visualizer: true,
+    stream: false,
   };
 
   const position = () => {

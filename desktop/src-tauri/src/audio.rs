@@ -11,7 +11,7 @@ use realfft::RealFftPlanner;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
-use tauri::{AppHandle, Emitter};
+use tauri::{AppHandle, Emitter, Manager};
 
 pub const BANDS: usize = 48;
 const FFT_SIZE: usize = 4096;
@@ -38,7 +38,10 @@ pub fn start(app: AppHandle, window: &'static str) -> Visualizer {
     let flag = running.clone();
     std::thread::spawn(move || {
         if let Err(message) = run(&app, window, &flag) {
-            let _ = app.emit_to(window, "spectrum-unavailable", message);
+            let _ = app.emit_to(window, "spectrum-unavailable", &message);
+            if let Some(stream) = app.try_state::<crate::stream::Stream>() {
+                stream.publish(&app, "spectrum-unavailable", &message);
+            }
         }
     });
     Visualizer { running }
@@ -119,7 +122,10 @@ fn run(app: &AppHandle, window: &'static str, running: &AtomicBool) -> Result<()
         };
         // Keep sending zeros briefly so the bars settle, then stay quiet.
         if silent_frames < 30 {
-            let _ = app.emit_to(window, "spectrum", levels);
+            let _ = app.emit_to(window, "spectrum", &levels);
+            if let Some(stream) = app.try_state::<crate::stream::Stream>() {
+                stream.publish(app, "spectrum", &levels);
+            }
         }
         if let Some(rest) = Duration::from_millis(16).checked_sub(frame_start.elapsed()) {
             std::thread::sleep(rest);

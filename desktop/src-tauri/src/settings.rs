@@ -20,6 +20,8 @@ pub struct Settings {
     pub fullscreen_zoom: f64,
     /// Audio visualizer under the controls in full screen.
     pub visualizer: bool,
+    /// Serve the full-screen view to browsers on the local network.
+    pub stream: bool,
 }
 
 pub const FLOATING_ZOOM: (f64, f64) = (0.6, 2.0);
@@ -39,6 +41,7 @@ impl Default for Settings {
             floating_zoom: 1.0,
             fullscreen_zoom: 1.0,
             visualizer: true,
+            stream: false,
         }
     }
 }

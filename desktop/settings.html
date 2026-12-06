@@ -68,6 +68,22 @@
     </section>
 
     <section class="group">
+      <h2>Stream to a browser</h2>
+      <div class="card">
+        <label class="row toggle"><span>Show full-screen lyrics on other devices on your Wi-Fi</span><input type="checkbox" id="stream" /></label>
+        <div class="row share" id="streamShare" hidden>
+          <div class="qr" id="streamQr"></div>
+          <div class="share-text">
+            <code id="streamUrl"></code>
+            <span id="streamViewers"></span>
+            <button id="streamCopy" class="pill">Copy Address</button>
+          </div>
+        </div>
+        <p class="hint" id="streamHint">Scan the code or type the address into a browser on a phone, tablet or TV on the same network. Anyone on your network can then see what's playing and pause or skip songs. If your firewall asks, allow Lyrical on private networks.</p>
+      </div>
+    </section>
+
+    <section class="group">
       <h2>General</h2>
       <div class="card">
         <label class="row toggle"><span>Open at login</span><input type="checkbox" id="autostart" /></label>

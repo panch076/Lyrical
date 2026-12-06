@@ -46,6 +46,7 @@ export interface Settings {
   floatingZoom: number;
   fullscreenZoom: number;
   visualizer: boolean;
+  stream: boolean;
 }
 
 export type Platform = "windows" | "linux" | "macos";

@@ -3,6 +3,7 @@ mod audio;
 mod lyrics;
 mod media;
 mod settings;
+mod stream;
 
 use lyrics::LyricsPayload;
 use media::{Command, Snapshot};
@@ -78,13 +79,19 @@ fn platform() -> &'static str {
 // MARK: - Commands
 
 #[tauri::command]
-fn get_state(state: tauri::State<AppState>) -> StatePayload {
+fn get_state(app: AppHandle) -> StatePayload {
+    state_payload(&app)
+}
+
+fn state_payload(app: &AppHandle) -> StatePayload {
+    let state = app.state::<AppState>();
+    let settings = state.settings.lock().unwrap().clone();
     let shared = state.shared.lock().unwrap();
     StatePayload {
         now_playing: shared.now.clone(),
         artwork: shared.artwork.clone(),
         lyrics: shared.lyrics.clone(),
-        settings: state.settings.lock().unwrap().clone(),
+        settings,
         platform: platform(),
     }
 }
@@ -98,20 +105,35 @@ fn update_settings(app: AppHandle, state: tauri::State<AppState>, patch: serde_j
         settings.clone()
     };
     apply_settings(&app, &updated);
-    let _ = app.emit("settings-changed", &updated);
+    broadcast(&app, "settings-changed", &updated);
     updated
 }
 
 #[tauri::command]
-fn media_command(state: tauri::State<AppState>, action: String, position: Option<f64>) {
-    let command = match action.as_str() {
+fn media_command(app: AppHandle, action: String, position: Option<f64>) {
+    send_media_command(&app, &action, position);
+}
+
+fn send_media_command(app: &AppHandle, action: &str, position: Option<f64>) {
+    let command = match action {
         "playPause" => Command::PlayPause,
         "next" => Command::Next,
         "previous" => Command::Previous,
         "seek" => Command::Seek(position.unwrap_or(0.0)),
         _ => return,
     };
-    let _ = state.commands.lock().unwrap().send(command);
+    let _ = app.state::<AppState>().commands.lock().unwrap().send(command);
+}
+
+#[tauri::command]
+fn get_stream_info(app: AppHandle) -> stream::StreamInfo {
+    app.state::<stream::Stream>().info()
+}
+
+/// Sends an event to the app's windows and to any browsers watching the stream.
+fn broadcast<S: Serialize + Clone>(app: &AppHandle, event: &str, payload: &S) {
+    let _ = app.emit(event, payload);
+    app.state::<stream::Stream>().publish(app, event, payload);
 }
 
 // Commands that create or destroy windows must be async. Synchronous commands
@@ -211,7 +233,7 @@ fn set_floating(app: &AppHandle, visible: bool) {
         let _ = if visible && !fullscreen_open { window.show() } else { window.hide() };
     }
     let settings = state.settings.lock().unwrap().clone();
-    let _ = app.emit("settings-changed", &settings);
+    broadcast(app, "settings-changed", &settings);
 }
 
 fn apply_settings(app: &AppHandle, settings: &Settings) {
@@ -223,6 +245,7 @@ fn apply_settings(app: &AppHandle, settings: &Settings) {
     if let Some(window) = app.get_webview_window(FULLSCREEN) {
         let _ = window.set_zoom(settings.fullscreen_zoom);
     }
+    stream::sync(app, settings.stream);
     sync_visualizer(app, app.get_webview_window(FULLSCREEN).is_some());
 
     let Some(window) = app.get_webview_window(FLOATING) else { return };
@@ -248,10 +271,12 @@ fn apply_settings(app: &AppHandle, settings: &Settings) {
     apply_glass(&window, &settings.glass);
 }
 
-/// Runs audio capture only while full screen is open with the visualizer on.
+/// Runs audio capture only while full screen is open with the visualizer on,
+/// or while a browser is watching the stream (it has its own visualizer switch).
 fn sync_visualizer(app: &AppHandle, fullscreen_open: bool) {
     let state = app.state::<AppState>();
-    let wanted = fullscreen_open && state.settings.lock().unwrap().visualizer;
+    let wanted = (fullscreen_open && state.settings.lock().unwrap().visualizer)
+        || app.state::<stream::Stream>().viewer_count() > 0;
     let mut visualizer = state.visualizer.lock().unwrap();
     if wanted && visualizer.is_none() {
         *visualizer = Some(audio::start(app.clone(), FULLSCREEN));
@@ -259,6 +284,11 @@ fn sync_visualizer(app: &AppHandle, fullscreen_open: bool) {
         // Dropping it stops the capture thread.
         *visualizer = None;
     }
+}
+
+/// A browser started or stopped watching the stream.
+fn viewers_changed(app: &AppHandle) {
+    sync_visualizer(app, app.get_webview_window(FULLSCREEN).is_some());
 }
 
 #[cfg(windows)]
@@ -472,7 +502,7 @@ fn spawn_poller(app: AppHandle, shared: Arc<Mutex<Shared>>, commands: mpsc::Rece
             // drop stale results, and a cache hit can finish before we'd get here.
             shared.lock().unwrap().now = snapshot.clone();
             // The windows ignore lyrics and artwork for a track they haven't heard of.
-            let _ = app.emit("now-playing", &snapshot);
+            broadcast(&app, "now-playing", &snapshot);
             if id != last_id {
                 last_id = id.clone();
                 art_watcher.track_changed();
@@ -506,7 +536,7 @@ fn publish_artwork(app: &AppHandle, shared: &Arc<Mutex<Shared>>, track: &Snapsho
             }
             state.artwork = Some(payload.clone());
         }
-        let _ = app.emit("artwork", &payload);
+        broadcast(&app, "artwork", &payload);
     });
 }
 
@@ -526,15 +556,15 @@ fn on_track_change(app: &AppHandle, shared: &Arc<Mutex<Shared>>, snapshot: Optio
         let mut state = shared.lock().unwrap();
         state.artwork = None;
         state.lyrics = None;
-        let _ = app.emit("artwork", None::<ArtworkPayload>);
-        let _ = app.emit("lyrics", None::<LyricsPayload>);
+        broadcast(app, "artwork", &None::<ArtworkPayload>);
+        broadcast(app, "lyrics", &None::<LyricsPayload>);
         return;
     };
 
     {
         let mut state = shared.lock().unwrap();
         state.lyrics = Some(LyricsPayload::loading(&track.track_id));
-        let _ = app.emit("lyrics", &state.lyrics);
+        broadcast(app, "lyrics", &state.lyrics);
     }
 
     let is_current = |shared: &Arc<Mutex<Shared>>, id: &str| {
@@ -548,7 +578,7 @@ fn on_track_change(app: &AppHandle, shared: &Arc<Mutex<Shared>>, snapshot: Optio
             return;
         }
         shared_lyrics.lock().unwrap().lyrics = Some(payload.clone());
-        let _ = app_lyrics.emit("lyrics", &payload);
+        broadcast(&app_lyrics, "lyrics", &payload);
     });
 }
 
@@ -585,6 +615,7 @@ pub fn run() {
             open_settings,
             set_autostart,
             get_autostart,
+            get_stream_info,
         ])
         .setup(|app| {
             #[cfg(target_os = "macos")]
@@ -594,6 +625,7 @@ pub fn run() {
             let settings = Settings::load(&settings_path);
             let (sender, receiver) = mpsc::channel();
             let shared = Arc::new(Mutex::new(Shared::default()));
+            app.manage(stream::Stream::default());
             app.manage(AppState {
                 shared: shared.clone(),
                 commands: Mutex::new(sender),

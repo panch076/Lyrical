@@ -1,5 +1,6 @@
-// Talks to the Rust core inside Tauri. Opened in a normal browser (for UI
-// development), it falls back to an in-page mock that plays the demo track.
+// Talks to the Rust core inside Tauri, or over the local network when the
+// full-screen page is opened on another device. On the Vite dev server it
+// falls back to an in-page mock that plays the demo track.
 
 import type { AppState } from "./types";
 
@@ -25,6 +26,8 @@ export interface Frame {
 }
 
 export const inTauri = "__TAURI_INTERNALS__" in window;
+/** Served to another device by the app's local network stream. */
+export const inBrowser = !inTauri && !import.meta.env.DEV;
 
 async function tauriBridge(): Promise<Bridge> {
   const [{ invoke }, { listen }, { getCurrentWindow }, { PhysicalPosition, PhysicalSize }] = await Promise.all([
@@ -54,6 +57,10 @@ async function tauriBridge(): Promise<Bridge> {
 let bridgePromise: Promise<Bridge> | null = null;
 
 export function bridge(): Promise<Bridge> {
-  bridgePromise ??= inTauri ? tauriBridge() : import("./mock").then((m) => m.mockBridge());
+  bridgePromise ??= inTauri
+    ? tauriBridge()
+    : inBrowser
+      ? import("./web").then((m) => m.webBridge())
+      : import("./mock").then((m) => m.mockBridge());
   return bridgePromise;
 }

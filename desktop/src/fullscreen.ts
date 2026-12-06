@@ -2,6 +2,7 @@ import "@fontsource-variable/inter";
 import { icons } from "./icons";
 import { activeIndex, clearSungProgress, formatTime, renderSungText, setSungProgress, sweepProgress } from "./lyrics";
 import { FALLBACK_PALETTE, extractPalette, loadImage, rgb, type RGB } from "./palette";
+import { inBrowser } from "./bridge";
 import { store } from "./store";
 import type { Line } from "./types";
 import { Visualizer } from "./visualizer";
@@ -427,10 +428,24 @@ artFrame.addEventListener("pointerdown", (start) => {
   artFrame.addEventListener("pointercancel", end);
 });
 
-const close = () => void store.invoke("hide_fullscreen");
+const close = () => void (inBrowser ? undefined : store.invoke("hide_fullscreen"));
+
+// In a browser on another device there's nothing to close; the button fills
+// the screen instead (where the browser allows it; iPhones don't).
+const canFill = inBrowser && document.fullscreenEnabled;
+function toggleFill(): void {
+  if (document.fullscreenElement) void document.exitFullscreen();
+  else void document.documentElement.requestFullscreen().catch(() => {});
+}
+if (inBrowser) {
+  body.classList.add("web");
+  $("close").hidden = !canFill;
+  $("close").title = "Full Screen";
+}
 
 document.addEventListener("keydown", (event) => {
   if (event.key === "Escape") close();
+  else if (canFill && event.key.toLowerCase() === "f" && !event.ctrlKey && !event.metaKey) toggleFill();
   else if (event.key === " ") {
     event.preventDefault();
     store.playPause();
@@ -448,12 +463,12 @@ function toggleVisualizer(): void {
   store.updateSettings({ visualizer: !store.settings.visualizer });
 }
 
-$("close").addEventListener("click", close);
+$("close").addEventListener("click", () => (inBrowser ? toggleFill() : close()));
 $("previous").addEventListener("click", () => store.previous());
 $("next").addEventListener("click", () => store.next());
 playButton.addEventListener("click", () => store.playPause());
 
-$("close").innerHTML = icons.chevronDown;
+$("close").innerHTML = inBrowser ? icons.expand : icons.chevronDown;
 $("previous").innerHTML = icons.previous;
 $("next").innerHTML = icons.next;
 
@@ -495,7 +510,9 @@ window.addEventListener("resize", () => {
 });
 
 function applySettings(): void {
-  body.style.setProperty("--scale", String(Math.min(Math.max(store.settings.fontScale, 0.8), 1.4)));
+  // The app zooms its own window; in a browser, size changes the lyrics instead.
+  const zoom = inBrowser ? store.settings.fullscreenZoom : 1;
+  body.style.setProperty("--scale", String(Math.min(Math.max(store.settings.fontScale, 0.8), 1.4) * zoom));
   column.classList.toggle("seekable", !!store.nowPlaying?.canSeek);
   visualizer.setVisible(store.settings.visualizer);
   vizToggle.setAttribute("aria-pressed", String(store.settings.visualizer));

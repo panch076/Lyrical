@@ -7,6 +7,7 @@ A cross-platform version of Lyrical built with [Tauri](https://tauri.app). It's 
 - **Size**: make the floating box or full screen bigger or smaller with `Ctrl` + scroll, `Ctrl +` / `Ctrl −` (`Ctrl 0` resets), or the sliders in Settings.
 - **Visualizer**: in full screen, soft bars under the controls move with whatever is playing. Press `V` or use the button in the top-right corner to turn it on or off. On Windows it listens to the speakers' output (nothing is recorded or saved); on Linux it uses the PulseAudio/PipeWire monitor of the default output.
 - **Touchscreens**: drag the floating box with a finger, resize it from the corner, tap it to show its buttons, and pinch to make it bigger or smaller. In full screen, swipe the lyrics to scroll (tap a line to jump to it), swipe the artwork left or right to skip, swipe it down to leave, and pinch to resize.
+- **Stream to a browser**: turn it on in Settings and open the address (or scan the QR code) on any phone, tablet or TV on the same Wi-Fi to see the full-screen lyrics there, with play/pause and skip. Pinch or Ctrl + scroll there changes the lyric size on that device only.
 - **Tray icon**: toggle the floating box, open full screen, turn on click-through, open settings, quit.
 
 ## How it finds the song

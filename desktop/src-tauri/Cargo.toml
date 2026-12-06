@@ -26,6 +26,7 @@ regex = "1"
 url = "2"
 cpal = "0.16"
 realfft = "3"
+qrcode = { version = "0.14", default-features = false, features = ["svg"] }
 
 [target.'cfg(windows)'.dependencies]
 window-vibrancy = "0.6"

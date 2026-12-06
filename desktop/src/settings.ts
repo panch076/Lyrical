@@ -7,8 +7,8 @@ import type { GlassStyle, Settings } from "./types";
 
 const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
 
-type BooleanKey = "showArtwork" | "surroundingLines" | "clickThrough" | "floatingVisible" | "sweep" | "visualizer";
-const toggles: BooleanKey[] = ["showArtwork", "surroundingLines", "clickThrough", "floatingVisible", "sweep", "visualizer"];
+type BooleanKey = "showArtwork" | "surroundingLines" | "clickThrough" | "floatingVisible" | "sweep" | "visualizer" | "stream";
+const toggles: BooleanKey[] = ["showArtwork", "surroundingLines", "clickThrough", "floatingVisible", "sweep", "visualizer", "stream"];
 const zooms = ["floatingZoom", "fullscreenZoom"] as const;
 
 const glassOptions: { value: GlassStyle; label: string }[] = [
@@ -83,6 +83,50 @@ $("platformHint").textContent =
   store.platform === "linux"
     ? "Works with any player that supports MPRIS: Spotify, Chrome, Firefox, Rhythmbox and more. On GNOME, if the floating box doesn't stay above other windows, click it, press Alt+Space and choose Always on Top."
     : "Works with any app that shows up in the Windows media controls: Spotify, Chrome or Edge (including YouTube Music), Apple Music, Media Player and more.";
+
+// MARK: Stream to a browser
+
+interface StreamInfo {
+  running: boolean;
+  url: string | null;
+  qr: string | null;
+  viewers: number;
+  error: string | null;
+}
+
+let streamError: string | null = null;
+
+function renderStream(info: StreamInfo | null): void {
+  if (info?.error) streamError = info.error;
+  else if (info?.running) streamError = null;
+  const running = !!info?.running && !!info.url;
+  $("streamShare").hidden = !running && !streamError;
+  $("streamQr").hidden = !running;
+  $("streamCopy").hidden = !running;
+  // The QR code is an SVG drawn by the core from the address.
+  $("streamQr").innerHTML = running ? (info!.qr ?? "") : "";
+  $("streamUrl").textContent = running ? info!.url : "";
+  const viewers = $("streamViewers");
+  viewers.classList.toggle("error", !running && !!streamError);
+  viewers.textContent = !running
+    ? (streamError ?? "")
+    : info!.viewers === 0
+      ? "No one is watching yet"
+      : info!.viewers === 1
+        ? "1 browser watching"
+        : `${info!.viewers} browsers watching`;
+}
+
+const refreshStream = async () => renderStream(await store.invoke<StreamInfo | null>("get_stream_info").catch(() => null));
+void store.listen("stream-changed", (info) => renderStream(info as StreamInfo));
+$("streamCopy").addEventListener("click", async () => {
+  const url = $("streamUrl").textContent;
+  if (!url) return;
+  await navigator.clipboard.writeText(url).catch(() => {});
+  $("streamCopy").textContent = "Copied";
+  setTimeout(() => ($("streamCopy").textContent = "Copy Address"), 1500);
+});
+void refreshStream();
 
 store.on("settings", () => render(store.settings));
 render(store.settings);
