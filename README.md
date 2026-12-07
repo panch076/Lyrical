@@ -6,8 +6,9 @@
 
 A menu-bar app for macOS that shows synced lyrics for whatever is playing, styled with Liquid Glass.
 
-- **Floating lyrics**: a glass panel that stays above every Space and full-screen app. Lines fill in as they're sung, with the next line shown underneath. Hover to get controls. You can make it click-through from the menu.
-- **Full-screen lyrics**: an Apple Music-style player. An animated, blurred artwork background, large artwork, title and artist, a scrubber, glass transport controls, and auto-scrolling lyrics. Click a line to jump to it. `esc` exits, `space` plays/pauses, `⌘←/→` skips tracks.
+- **Floating lyrics**: a glass panel that stays above every Space and full-screen app. Lines fill in as they're sung, with the next line shown underneath. Hover to get controls. You can make it click-through from the menu. Pinch or press `⌘+`/`⌘−` to resize it.
+- **Full-screen lyrics**: an Apple Music-style player. An animated, blurred artwork background, large artwork, title and artist, a scrubber, glass transport controls, and auto-scrolling lyrics. Click a line to jump to it. `esc` exits, `space` plays/pauses, `⌘←/→` skips tracks, pinch or `⌘+`/`⌘−` resizes, and `V` shows or hides a visualizer that moves with whatever is playing.
+- **Stream to a browser**: turn it on in Settings and scan the QR code to show the full-screen lyrics, with playback controls, on any phone, tablet or TV on the same Wi-Fi.
 - **Song detection**:
   - Apple Music and Spotify are read directly, which gives exact position and lets the app control playback.
   - Anything else (browsers, video players…) is identified by ShazamKit from system audio. Shazam also reports the offset into the song, so the lyrics stay in sync.
@@ -24,7 +25,7 @@ A menu-bar app for macOS that shows synced lyrics for whatever is playing, style
 
 ## Build (macOS)
 
-    ./build.sh            # -> build/Lyrical.app
+    ./build.sh            # -> build/Lyrical.app (Node.js is needed for the Stream to a browser page)
     open build/Lyrical.app
 
 Runs on **macOS 14 Sonoma and later**. On macOS 26 Tahoe it uses Liquid Glass. On Sonoma and Sequoia it falls back to native frosted materials; the floating panel blurs the desktop behind it. Building requires Xcode 26 (for the macOS 26 SDK).
@@ -34,7 +35,7 @@ Runs on **macOS 14 Sonoma and later**. On macOS 26 Tahoe it uses Liquid Glass. O
 ## Permissions
 
 - **Automation** (Music/Spotify): you're asked on first use.
-- **Screen & System Audio Recording**: needed for Shazam. Only audio is used; the video stream is 2×2 px and thrown away.
+- **Screen & System Audio Recording**: needed for Shazam and the visualizer. Only audio is used; the video stream is 2×2 px and thrown away.
 
 Ad-hoc builds get a new code signature each time you rebuild, so macOS may ask for these permissions again.
 

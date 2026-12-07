@@ -2,12 +2,16 @@ import SwiftUI
 
 struct FullScreenLyricsView: View {
     @Environment(NowPlayingModel.self) private var model
+    @Environment(WindowManager.self) private var windows
     @AppStorage(Prefs.fontScale) private var fontScale = 1.0
+    @AppStorage(Prefs.fullscreenZoom) private var zoom = 1.0
+    @AppStorage(Prefs.visualizer) private var visualizer = true
 
     var onClose: () -> Void
 
     @State private var chromeVisible = true
     @State private var hideTask: Task<Void, Never>?
+    @State private var pinchBase: Double?
 
     private var hasLyrics: Bool {
         switch model.lyrics {
@@ -18,20 +22,20 @@ struct FullScreenLyricsView: View {
 
     var body: some View {
         GeometryReader { geo in
-            let paneWidth = min(geo.size.width * (hasLyrics ? 0.3 : 0.34), 560)
+            let paneWidth = min(geo.size.width * (hasLyrics ? 0.3 : 0.34) * zoom, 560 * zoom, geo.size.width * 0.42)
             ZStack {
                 AnimatedArtworkBackground(image: model.artwork, palette: model.palette, trackID: model.track?.id)
 
                 HStack(alignment: .center, spacing: geo.size.width * 0.07) {
                     if hasLyrics {
-                        NowPlayingPane(width: paneWidth)
-                        LyricsPane(fontSize: max(30, geo.size.width / 40) * fontScale)
+                        NowPlayingPane(width: paneWidth, zoom: zoom)
+                        LyricsPane(fontSize: max(30, geo.size.width / 40) * min(max(fontScale, 0.8), 1.4) * zoom)
                             .frame(maxWidth: .infinity, maxHeight: .infinity)
                             .transition(.opacity.combined(with: .move(edge: .trailing)))
                     } else {
                         Spacer(minLength: 0)
                         VStack(spacing: 30) {
-                            NowPlayingPane(width: paneWidth)
+                            NowPlayingPane(width: paneWidth, zoom: zoom)
                             emptyState
                         }
                         Spacer(minLength: 0)
@@ -53,11 +57,34 @@ struct FullScreenLyricsView: View {
                 .padding(28)
                 .opacity(chromeVisible ? 1 : 0)
             }
+            .overlay(alignment: .topTrailing) {
+                Button { windows.setVisualizer(!visualizer) } label: {
+                    Image(systemName: visualizer ? "waveform" : "waveform.slash")
+                        .font(.system(size: 15, weight: .bold))
+                        .contentTransition(.symbolEffect(.replace))
+                        .frame(width: 40, height: 40)
+                }
+                .buttonStyle(.plain)
+                .adaptiveGlass(.clear.interactive(), in: .circle)
+                .help(windows.visualizerMessage ?? (visualizer ? "Hide Visualizer (V)" : "Show Visualizer (V)"))
+                .padding(28)
+                .opacity(chromeVisible ? 1 : 0)
+            }
         }
         .foregroundStyle(.white)
         .environment(\.colorScheme, .dark)
         .ignoresSafeArea()
         .onContinuousHover { _ in revealChrome() }
+        // Pinch to resize, like ⌘+ and ⌘−.
+        .simultaneousGesture(
+            MagnifyGesture()
+                .onChanged { value in
+                    let base = pinchBase ?? zoom
+                    pinchBase = base
+                    windows.setFullScreenZoom((base * value.magnification * 100).rounded() / 100)
+                }
+                .onEnded { _ in pinchBase = nil }
+        )
         .onAppear { revealChrome() }
     }
 
@@ -98,7 +125,10 @@ struct FullScreenLyricsView: View {
 
 private struct NowPlayingPane: View {
     @Environment(NowPlayingModel.self) private var model
+    @Environment(WindowManager.self) private var windows
+    @AppStorage(Prefs.visualizer) private var visualizer = true
     let width: CGFloat
+    var zoom: Double = 1
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -113,10 +143,10 @@ private struct NowPlayingPane: View {
             HStack(alignment: .firstTextBaseline) {
                 VStack(alignment: .leading, spacing: 4) {
                     Text(model.track?.title ?? "Not Playing")
-                        .font(.system(size: 24, weight: .bold))
+                        .font(.system(size: 24 * zoom, weight: .bold))
                         .lineLimit(2)
                     Text(model.track?.artist ?? " ")
-                        .font(.system(size: 20, weight: .medium))
+                        .font(.system(size: 20 * zoom, weight: .medium))
                         .foregroundStyle(.white.opacity(0.6))
                         .lineLimit(1)
                 }
@@ -135,8 +165,16 @@ private struct NowPlayingPane: View {
                     .frame(maxWidth: .infinity)
                     .padding(.top, 22)
             }
+
+            if visualizer && windows.visualizerMessage == nil {
+                VisualizerView()
+                    .frame(height: width * 0.12)
+                    .padding(.top, 26)
+                    .transition(.opacity)
+            }
         }
         .frame(width: width)
+        .animation(.easeInOut(duration: 0.3), value: visualizer)
     }
 }
 

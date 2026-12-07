@@ -12,6 +12,9 @@ struct SettingsView: View {
     @AppStorage(Prefs.showNextLine) private var showNextLine = true
     @AppStorage(Prefs.karaokeSweep) private var karaokeSweep = true
     @AppStorage(Prefs.shazamEnabled) private var shazamEnabled = true
+    @AppStorage(Prefs.fullscreenZoom) private var fullscreenZoom = 1.0
+    @AppStorage(Prefs.visualizer) private var visualizer = true
+    @AppStorage(Prefs.streamEnabled) private var streamEnabled = false
 
     @State private var launchAtLogin = SMAppService.mainApp.status == .enabled
 
@@ -25,14 +28,35 @@ struct SettingsView: View {
                 Toggle("Show album art", isOn: $showArtwork)
                 Toggle("Show previous and next lines", isOn: $showNextLine)
                 Toggle("Highlight lines as they're sung (floating & full screen)", isOn: $karaokeSweep)
-                LabeledContent("Text size") {
+                LabeledContent("Size") {
                     HStack {
                         Image(systemName: "textformat.size.smaller")
-                        Slider(value: $fontScale, in: 0.7...1.8)
+                        Slider(value: $fontScale, in: Prefs.floatingScaleRange)
                         Image(systemName: "textformat.size.larger")
                     }
                 }
             }
+
+            Section {
+                LabeledContent("Size") {
+                    HStack {
+                        Image(systemName: "textformat.size.smaller")
+                        Slider(value: $fullscreenZoom, in: Prefs.fullscreenZoomRange)
+                        Image(systemName: "textformat.size.larger")
+                    }
+                }
+                Toggle("Show visualizer", isOn: $visualizer)
+                    .onChange(of: visualizer) { windows.syncVisualizer() }
+                if let message = windows.visualizerMessage, visualizer {
+                    Text(message).foregroundStyle(.orange)
+                }
+            } header: {
+                Text("Full Screen")
+            } footer: {
+                Text("Pinch, or press ⌘+ and ⌘−, to resize either window (⌘0 resets). Press V in full screen to show or hide the visualizer.")
+            }
+
+            StreamSection(enabled: $streamEnabled)
 
             Section {
                 LabeledContent("Lyrics timing") {
@@ -78,10 +102,68 @@ struct SettingsView: View {
             }
         }
         .formStyle(.grouped)
-        .onChange(of: fontScale) { windows.updatePanelSizeLimits() }
+        .onChange(of: fontScale) { windows.floatingScaleChanged() }
         .onChange(of: showNextLine) { windows.updatePanelSizeLimits() }
         .onChange(of: showArtwork) { windows.updatePanelSizeLimits() }
         .frame(width: 500)
         .fixedSize(horizontal: false, vertical: true)
+    }
+}
+
+/// "Stream to a browser": on/off, then the address and a QR code to open it.
+private struct StreamSection: View {
+    @Binding var enabled: Bool
+    @State private var copied = false
+
+    private var stream: LyricStream { .shared }
+
+    var body: some View {
+        Section {
+            Toggle("Stream to a browser", isOn: $enabled)
+                .onChange(of: enabled) { stream.sync() }
+            if let error = stream.error {
+                Text(error).foregroundStyle(.orange)
+            } else if enabled, let url = stream.url {
+                HStack(alignment: .center, spacing: 16) {
+                    if let qr = stream.qrCode {
+                        Image(nsImage: qr)
+                            .interpolation(.none)
+                            .resizable()
+                            .frame(width: 112, height: 112)
+                            .padding(6)
+                            .background(.white, in: .rect(cornerRadius: 8))
+                    }
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text(url.absoluteString)
+                            .font(.system(.body, design: .monospaced))
+                            .textSelection(.enabled)
+                        Text(viewers)
+                            .foregroundStyle(.secondary)
+                        Button(copied ? "Copied" : "Copy Address") {
+                            NSPasteboard.general.clearContents()
+                            NSPasteboard.general.setString(url.absoluteString, forType: .string)
+                            copied = true
+                            Task {
+                                try? await Task.sleep(for: .seconds(1.5))
+                                copied = false
+                            }
+                        }
+                    }
+                }
+                .padding(.vertical, 4)
+            }
+        } header: {
+            Text("Stream to a Browser")
+        } footer: {
+            Text("Shows the full-screen lyrics, with playback controls, on any phone, tablet or TV on the same Wi-Fi. Scan the code or type the address into a browser. Only devices on your network can connect. If macOS asks whether Lyrical may accept incoming connections, choose Allow.")
+        }
+    }
+
+    private var viewers: String {
+        switch stream.viewerCount {
+        case 0: "No browsers watching"
+        case 1: "1 browser watching"
+        case let n: "\(n) browsers watching"
+        }
     }
 }

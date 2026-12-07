@@ -34,6 +34,19 @@ cp "$BINARY" "$APP/Contents/MacOS/Lyrical"
 cp Resources/Info.plist "$APP/Contents/Info.plist"
 cp Resources/AppIcon.icns "$APP/Contents/Resources/AppIcon.icns"
 
+# "Stream to a browser" serves the full-screen page shared with the Windows &
+# Linux version (desktop/). Building it needs Node.js; without it the app still
+# works, but browsers get a note instead of the lyrics page.
+if command -v npm >/dev/null 2>&1; then
+    echo "Building the browser page…"
+    (cd desktop && { [ -d node_modules ] || npm ci; } && npx vite build --logLevel warn)
+    mkdir -p "$APP/Contents/Resources/web"
+    cp desktop/dist/fullscreen.html "$APP/Contents/Resources/web/"
+    cp -R desktop/dist/assets "$APP/Contents/Resources/web/assets"
+else
+    echo "warning: npm not found; Stream to a browser will have no page (install Node.js and rebuild)" >&2
+fi
+
 # Sign with a Developer ID / Apple Development identity if provided (needed for
 # ShazamKit's catalog), otherwise ad-hoc.
 codesign --force --deep --sign "${SIGN_IDENTITY:--}" "$APP"

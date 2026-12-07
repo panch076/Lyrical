@@ -58,13 +58,28 @@ struct InstrumentalDots: View {
     }
 }
 
-/// A single lyric line that fills in left-to-right as it's sung.
+/// A single lyric line that fills in left-to-right as it's sung. On macOS 15+
+/// the lit edge is a soft fade of fixed width (`feather`, in points) that
+/// glides along the text at a steady speed; Sonoma uses a gradient mask.
 struct SweepText: View {
     let text: String
     let progress: Double
     let font: Font
+    var feather: CGFloat = 14
 
     var body: some View {
+        if #available(macOS 15, *) {
+            Text(text)
+                .font(font)
+                .foregroundStyle(.primary)
+                .textRenderer(KaraokeRenderer(progress: progress, litOpacity: 1, dimOpacity: 0.34, feather: feather))
+        } else {
+            legacy
+        }
+    }
+
+    @ViewBuilder
+    private var legacy: some View {
         let lead = min(max(progress * 1.12 - 0.12, 0), 1)
         let edge = min(max(progress * 1.12, 0.0001), 1)
         Text(text)

@@ -137,10 +137,22 @@ final class NowPlayingModel {
         resolve()
     }
 
+    /// Follows the player's reported position. Seeks, play/pause and large
+    /// errors jump straight there; small disagreements are eased out by running
+    /// the clock slightly fast or slow until the next poll, so the sing-along
+    /// highlight never visibly jumps.
     private func syncClock(position: TimeInterval, rate: Double, now: Date, tolerance: Double) {
-        let predicted = clock.position(at: now)
-        if rate != clock.rate || abs(predicted - position) > tolerance {
+        let drift = position - clock.position(at: now)
+        let playing = rate > 0
+        if playing != (clock.rate > 0) || abs(drift) > max(tolerance, 1.5) {
             clock = PlaybackClock(position: position, anchor: now, rate: rate)
+        } else if playing {
+            // Shazam offsets are rougher, so ignore more of their noise.
+            let deadZone = tolerance > 0.5 ? 0.25 : 0.03
+            let correction = abs(drift) < deadZone ? 0 : min(max(drift, -0.15), 0.15)
+            if rate + correction != clock.rate {
+                clock = PlaybackClock(position: clock.position(at: now), anchor: now, rate: rate + correction)
+            }
         }
     }
 

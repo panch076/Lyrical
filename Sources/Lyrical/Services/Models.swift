@@ -142,6 +142,13 @@ enum Prefs {
     static let floatingVisible = "floatingVisible"
     static let panelLocked = "panelLocked"
     static let shazamEnabled = "shazamEnabled"
+    static let fullscreenZoom = "fullscreenZoom"
+    static let visualizer = "visualizer"
+    static let streamEnabled = "streamEnabled"
+
+    /// Floating lyrics size (`fontScale`) and full-screen size limits.
+    static let floatingScaleRange = 0.7...1.8
+    static let fullscreenZoomRange = 0.6...1.6
 
     static func register() {
         UserDefaults.standard.register(defaults: [
@@ -154,6 +161,9 @@ enum Prefs {
             floatingVisible: true,
             panelLocked: false,
             shazamEnabled: true,
+            fullscreenZoom: 1.0,
+            visualizer: true,
+            streamEnabled: false,
         ])
     }
 }

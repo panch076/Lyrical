@@ -27,6 +27,7 @@ struct FloatingLyricsView: View {
     @AppStorage(Prefs.showArtwork) private var showArtwork = true
 
     @State private var hovering = false
+    @State private var pinchBase: Double?
 
     var body: some View {
         HStack(spacing: 16) {
@@ -38,7 +39,7 @@ struct FloatingLyricsView: View {
                     .transition(.blurReplace)
             }
 
-            TimelineView(.animation(minimumInterval: 1 / 30, paused: !model.isPlaying)) { context in
+            TimelineView(.animation(minimumInterval: 1 / 60, paused: !model.isPlaying)) { context in
                 FloatingLyricsContent(time: model.time(at: context.date) + syncOffset)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -60,6 +61,16 @@ struct FloatingLyricsView: View {
         }
         .padding(FloatingMetrics.outerPadding)
         .animation(.smooth, value: model.track?.id)
+        // Pinch to resize, like ⌘+ and ⌘−; the panel grows with the text.
+        .simultaneousGesture(
+            MagnifyGesture()
+                .onChanged { value in
+                    let base = pinchBase ?? UserDefaults.standard.double(forKey: Prefs.fontScale)
+                    pinchBase = base
+                    windows.setFloatingScale((base * value.magnification * 100).rounded() / 100)
+                }
+                .onEnded { _ in pinchBase = nil }
+        )
     }
 }
 
@@ -185,7 +196,8 @@ private struct LyricRoller: View {
         } else {
             // Future lines show unlit, past lines fully lit, so a line flows
             // seamlessly into and out of the sweep as it passes the middle.
-            SweepText(text: lines[row].text, progress: progress(for: row, focus: focus), font: font)
+            SweepText(text: lines[row].text, progress: progress(for: row, focus: focus), font: font,
+                      feather: 22 * fontScale * 0.7)
         }
     }
 

@@ -13,6 +13,13 @@ final class WindowManager {
     @ObservationIgnored private var panel: FloatingPanel?
     @ObservationIgnored private var fullScreen: FullScreenWindow?
     @ObservationIgnored private var keyMonitor: Any?
+    @ObservationIgnored private var panelKeyMonitor: Any?
+    /// The floating size the panel's frame currently reflects.
+    @ObservationIgnored private var appliedFloatingScale: Double?
+
+    /// Why the visualizer can't run (no permission), if it can't.
+    private(set) var visualizerMessage: String?
+    @ObservationIgnored private var visualizerWanted = false
 
     private var model: NowPlayingModel { .shared }
 
@@ -50,6 +57,79 @@ final class WindowManager {
         panel.applyMinimumSize(minimum)
     }
 
+    // MARK: - Size
+
+    /// Sets the floating lyrics size; the panel grows or shrinks with it.
+    func setFloatingScale(_ value: Double) {
+        let range = Prefs.floatingScaleRange
+        UserDefaults.standard.set(min(max(value, range.lowerBound), range.upperBound), forKey: Prefs.fontScale)
+        floatingScaleChanged()
+    }
+
+    /// Resizes the panel in proportion to a size change, keeping its top-left
+    /// corner in place. Safe to call more than once for the same change.
+    func floatingScaleChanged() {
+        let scale = UserDefaults.standard.double(forKey: Prefs.fontScale)
+        if let panel, let applied = appliedFloatingScale, abs(scale / applied - 1) > 0.001 {
+            panel.scaleFrame(by: scale / applied)
+        }
+        appliedFloatingScale = scale
+        updatePanelSizeLimits()
+    }
+
+    func setFullScreenZoom(_ value: Double) {
+        let range = Prefs.fullscreenZoomRange
+        UserDefaults.standard.set(min(max(value, range.lowerBound), range.upperBound), forKey: Prefs.fullscreenZoom)
+    }
+
+    /// ⌘+ / ⌘− / ⌘0 → a new size from the current one, or nil for other keys.
+    private static func zoomed(_ current: Double, by event: NSEvent) -> Double? {
+        guard event.modifierFlags.intersection([.command, .option, .control]) == .command else { return nil }
+        switch event.charactersIgnoringModifiers {
+        case "=", "+": return (current + 0.1).rounded(toPlaces: 2)
+        case "-", "_": return (current - 0.1).rounded(toPlaces: 2)
+        case "0": return 1
+        default: return nil
+        }
+    }
+
+    // MARK: - Visualizer
+
+    func setVisualizer(_ on: Bool) {
+        UserDefaults.standard.set(on, forKey: Prefs.visualizer)
+        syncVisualizer()
+    }
+
+    /// Captures audio only while full screen shows the visualizer or a browser does.
+    func syncVisualizer() {
+        let wanted = (isFullScreenVisible && UserDefaults.standard.bool(forKey: Prefs.visualizer))
+            || LyricStream.shared.spectrumViewers > 0
+        guard wanted != visualizerWanted else { return }
+        visualizerWanted = wanted
+        let analyzer = SpectrumAnalyzer.shared
+        guard wanted else {
+            analyzer.stop()
+            return
+        }
+        Task {
+            let message = await analyzer.start()
+            guard self.visualizerWanted else {
+                analyzer.stop()
+                return
+            }
+            self.visualizerMessage = message
+            if let message {
+                self.visualizerWanted = false
+                LyricStream.shared.publish(event: "spectrum-unavailable", json: LyricStream.jsonString(message))
+            }
+        }
+    }
+
+    /// Capture ended on its own (the permission was revoked, for example).
+    func visualizerStopped() {
+        visualizerWanted = false
+    }
+
     private func makePanel() -> FloatingPanel {
         let root = FloatingLyricsView()
             .environment(model)
@@ -57,7 +137,15 @@ final class WindowManager {
         let panel = FloatingPanel(content: root)
         panel.ignoresMouseEvents = UserDefaults.standard.bool(forKey: Prefs.panelLocked)
         self.panel = panel
+        appliedFloatingScale = UserDefaults.standard.double(forKey: Prefs.fontScale)
         updatePanelSizeLimits()
+        panelKeyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+            guard let self, event.window === self.panel,
+                  let size = Self.zoomed(UserDefaults.standard.double(forKey: Prefs.fontScale), by: event)
+            else { return event }
+            self.setFloatingScale(size)
+            return nil
+        }
         return panel
     }
 
@@ -91,19 +179,29 @@ final class WindowManager {
             case 49: self.model.togglePlayPause(); return nil       // space
             case 124 where event.modifierFlags.contains(.command): self.model.next(); return nil
             case 123 where event.modifierFlags.contains(.command): self.model.previous(); return nil
-            default: return event
+            case 9 where event.modifierFlags.intersection([.command, .option, .control]).isEmpty:  // V
+                self.setVisualizer(!UserDefaults.standard.bool(forKey: Prefs.visualizer))
+                return nil
+            default:
+                if let zoom = Self.zoomed(UserDefaults.standard.double(forKey: Prefs.fullscreenZoom), by: event) {
+                    self.setFullScreenZoom(zoom)
+                    return nil
+                }
+                return event
             }
         }
 
         fullScreen = window
         isFullScreenVisible = true
         panel?.orderOut(nil)
+        syncVisualizer()
     }
 
     func hideFullScreen() {
         guard let window = fullScreen else { return }
         fullScreen = nil
         isFullScreenVisible = false
+        syncVisualizer()
         if let keyMonitor { NSEvent.removeMonitor(keyMonitor) }
         keyMonitor = nil
         NSCursor.unhide()
@@ -168,6 +266,19 @@ final class FloatingPanel: NSPanel {
         setFrame(grown, display: true, animate: isVisible)
     }
 
+    /// Scales the panel about its top-left corner, within the screen and size limits.
+    func scaleFrame(by ratio: Double) {
+        var scaled = frame
+        scaled.size.width = min(max(frame.width * ratio, minSize.width), maxSize.width)
+        scaled.size.height = min(max(frame.height * ratio, minSize.height), maxSize.height)
+        scaled.origin.y = frame.maxY - scaled.height
+        if let visible = screen?.visibleFrame {
+            scaled.origin.x = min(scaled.origin.x, visible.maxX - scaled.width)
+            scaled.origin.y = max(scaled.origin.y, visible.minY)
+        }
+        setFrame(scaled, display: true)
+    }
+
     override var canBecomeKey: Bool { true }
     override var canBecomeMain: Bool { false }
 }
@@ -191,4 +302,11 @@ final class FullScreenWindow: NSWindow {
 
     override var canBecomeKey: Bool { true }
     override var canBecomeMain: Bool { true }
+}
+
+private extension Double {
+    func rounded(toPlaces places: Int) -> Double {
+        let factor = pow(10, Double(places))
+        return (self * factor).rounded() / factor
+    }
 }

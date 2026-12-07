@@ -1,0 +1,57 @@
+name: macOS
+
+on:
+  push:
+    paths:
+      - "Sources/**"
+      - "Resources/**"
+      - "Package.swift"
+      - "build.sh"
+      - "desktop/src/**"
+      - "desktop/*.html"
+      - ".github/workflows/macos.yml"
+  pull_request:
+    paths:
+      - "Sources/**"
+      - "Package.swift"
+  workflow_dispatch:
+
+concurrency:
+  group: macos-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Build (macOS)
+    runs-on: macos-26
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: desktop/package-lock.json
+
+      - name: Toolchain
+        run: xcodebuild -version && swift --version
+
+      # The page browsers get from "Stream to a browser" is the same full-screen
+      # page the Windows & Linux version uses; build.sh bundles it.
+      - name: Install web dependencies
+        working-directory: desktop
+        run: npm ci
+
+      - name: Build Lyrical.app
+        env:
+          UNIVERSAL: "1"
+        run: ./build.sh
+
+      - name: Zip
+        run: ditto -c -k --keepParent build/Lyrical.app build/Lyrical-macOS.zip
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: Lyrical-macOS
+          path: build/Lyrical-macOS.zip
+          if-no-files-found: error

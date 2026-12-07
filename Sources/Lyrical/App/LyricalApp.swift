@@ -28,6 +28,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         Prefs.register()
         NSApp.setActivationPolicy(.accessory)
         NowPlayingModel.shared.start()
+        LyricStream.shared.sync()
         if UserDefaults.standard.bool(forKey: Prefs.floatingVisible) {
             WindowManager.shared.setFloating(true)
         }
