@@ -119,8 +119,9 @@ final class SpectrumAnalyzer: NSObject, @unchecked Sendable {
         let levels: [UInt8]
         if fresh {
             silentFrames = 0
-            vDSP_vmul(samples, 1, window, 1, &samples, 1, vDSP_Length(n))
-            levels = Self.levels(magnitudes: magnitudes(of: samples), sampleRate: rate)
+            var windowed = [Float](repeating: 0, count: n)
+            vDSP_vmul(samples, 1, window, 1, &windowed, 1, vDSP_Length(n))
+            levels = Self.levels(magnitudes: magnitudes(of: windowed), sampleRate: rate)
         } else {
             silentFrames += 1
             levels = [UInt8](repeating: 0, count: Self.bands)

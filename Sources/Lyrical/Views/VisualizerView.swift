@@ -10,9 +10,10 @@ struct VisualizerView: View {
     @State private var bars = VisualizerBars()
 
     var body: some View {
+        let playing = model.isPlaying
         TimelineView(.animation) { context in
             Canvas { graphics, size in
-                bars.step(at: context.date, playing: model.isPlaying)
+                bars.step(at: context.date, playing: playing)
                 bars.draw(in: &graphics, size: size)
             }
         }

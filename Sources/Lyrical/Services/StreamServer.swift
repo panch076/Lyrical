@@ -59,7 +59,7 @@ final class StreamServer: @unchecked Sendable {
 
     private func listen(on ports: [UInt16], completion: @escaping @MainActor (UInt16?) -> Void) {
         guard let port = ports.first, let endpointPort = NWEndpoint.Port(rawValue: port) else {
-            DispatchQueue.main.async { completion(nil) }
+            Task { @MainActor in completion(nil) }
             return
         }
         let parameters = NWParameters.tcp
@@ -75,7 +75,7 @@ final class StreamServer: @unchecked Sendable {
                 settled.value = true
                 self.listener = listener
                 self.startPings()
-                DispatchQueue.main.async { completion(port) }
+                Task { @MainActor in completion(port) }
             case .failed, .cancelled:
                 settled.value = true
                 listener?.cancel()
@@ -140,7 +140,7 @@ final class StreamServer: @unchecked Sendable {
         let total = viewers.count
         let spectrum = viewers.values.filter(\.spectrum).count
         let callback = handlers.viewersChanged
-        DispatchQueue.main.async { callback(total, spectrum) }
+        Task { @MainActor in callback(total, spectrum) }
     }
 
     /// Keeps idle connections (and anything between) from timing out.
@@ -228,7 +228,7 @@ final class StreamServer: @unchecked Sendable {
         switch (request.method, request.path) {
         case ("GET", "/api/state"):
             let state = handlers.state
-            DispatchQueue.main.async {
+            Task { @MainActor in
                 let body = state()
                 self.queue.async { self.respond(connection, "200 OK", "application/json", body) }
             }
@@ -247,7 +247,7 @@ final class StreamServer: @unchecked Sendable {
                 return
             }
             let command = handlers.command
-            DispatchQueue.main.async { command(body.action, body.position) }
+            Task { @MainActor in command(body.action, body.position) }
             respond(connection, "204 No Content", "text/plain", Data())
         case ("GET", let path), ("HEAD", let path):
             serveFile(path, head: request.method == "HEAD", on: connection)
