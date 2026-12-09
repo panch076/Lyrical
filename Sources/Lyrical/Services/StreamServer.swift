@@ -209,7 +209,9 @@ final class StreamServer: @unchecked Sendable {
             guard let colon = line.firstIndex(of: ":") else { continue }
             let name = line[..<colon].trimmingCharacters(in: .whitespaces).lowercased()
             let value = line[line.index(after: colon)...].trimmingCharacters(in: .whitespaces)
-            if name == "content-length" { length = min(Int(value) ?? 0, 4096) }
+            // Clamped both ways: a negative length would otherwise make the body
+            // range below invalid and crash the app.
+            if name == "content-length" { length = max(0, min(Int(value) ?? 0, 4096)) }
             if name == "content-type" { json = value.lowercased().hasPrefix("application/json") }
         }
         let bodyStart = end.upperBound
