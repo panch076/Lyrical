@@ -50,8 +50,31 @@ jobs:
       - name: Zip
         run: ditto -c -k --keepParent build/Lyrical.app build/Lyrical-macOS.zip
 
+      # A disk image with Lyrical.app next to an Applications shortcut, so it can
+      # be dragged straight in.
+      - name: Disk image
+        run: |
+          version=$(/usr/libexec/PlistBuddy -c "Print CFBundleShortVersionString" build/Lyrical.app/Contents/Info.plist)
+          mkdir -p build/dmg
+          ditto build/Lyrical.app build/dmg/Lyrical.app
+          ln -s /Applications build/dmg/Applications
+          hdiutil create -volname "Lyrical $version" -srcfolder build/dmg \
+            -fs HFS+ -format UDZO -imagekey zlib-level=9 -ov "build/Lyrical-$version.dmg"
+          hdiutil verify "build/Lyrical-$version.dmg"
+          mount=$(mktemp -d)
+          hdiutil attach -nobrowse -readonly -mountpoint "$mount" "build/Lyrical-$version.dmg"
+          test -x "$mount/Lyrical.app/Contents/MacOS/Lyrical"
+          test -L "$mount/Applications"
+          hdiutil detach "$mount"
+
       - uses: actions/upload-artifact@v7
         with:
           name: Lyrical-macOS
           path: build/Lyrical-macOS.zip
+          if-no-files-found: error
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: Lyrical-macOS-dmg
+          path: build/Lyrical-*.dmg
           if-no-files-found: error
